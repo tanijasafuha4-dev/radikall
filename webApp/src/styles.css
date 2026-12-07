@@ -275,6 +275,8 @@ a {
  * 页面铺满到屏幕最顶上（viewport-fit=cover），顶部要让出状态栏 / 刘海；没有刘海时这个值是 0。
  */
 .home-header {
+  position: relative;
+  z-index: 25;
   padding-top: env(safe-area-inset-top);
 }
 
@@ -4581,7 +4583,7 @@ button.schedule-row:hover .schedule-play {
  * 手机上顶栏属于「电台」这一页，跟着一起淡入。
  */
 .tab-view {
-  animation: tab-in 220ms var(--ease) both;
+  animation: tab-in 220ms var(--ease) backwards;
 }
 
 @keyframes tab-in {
@@ -6006,7 +6008,7 @@ button.schedule-row:hover .schedule-play {
 /* 减少动态效果：缩放、滑动、弹簧、摇铃都换成 150ms 淡入淡出；结果不再错开出现。 */
 @media (prefers-reduced-motion: reduce) {
   .tab-view {
-    animation: tab-fade 150ms ease both;
+    animation: tab-fade 150ms ease backwards;
   }
 
   .popular-block > .section-head {
