@@ -14,6 +14,7 @@ import {
 import { parseTokyoCompactTimestamp, programStatusAt, tokyoCompactTimestamp } from "../../src/broadcastDay";
 import { SHONAN_COVER_PATH, SHONAN_ID, SHONAN_IMAGE_PATH, shonanCover, shonanImage, shonanLiveUrl, shonanStation } from "./shonan";
 import { findSongIds } from "./songLinks";
+import { handleSubtitleModels, handleSubtitleTranscriptions } from "./subtitles";
 import { buildLiveStreamUrl, buildTimefreeStreamUrl, withLiveWindow, withTimefreeSeek } from "./stream";
 import type {
   Env,
@@ -90,6 +91,14 @@ async function routeRequest(request: Request, env: Env): Promise<Response> {
     const title = (url.searchParams.get("title") ?? "").trim().slice(0, 200);
     if (title === "") throw new HttpError(400, "title is required");
     return jsonResponse(await findSongIds(title, (url.searchParams.get("artist") ?? "").trim().slice(0, 200)), 200, "public, max-age=86400");
+  }
+
+  // 云端托管字幕转写（Key 存在 Cloudflare Secrets，前端只传口令）。
+  if (path === "/api/subtitles/models" && request.method === "GET") {
+    return handleSubtitleModels(request, env);
+  }
+  if (path === "/api/subtitles/audio/transcriptions" && request.method === "POST") {
+    return handleSubtitleTranscriptions(request, env);
   }
 
   // 节目搜索：原样转给 radiko 官方的搜索接口。平时浏览器直接问（src/radiko/programSearch.ts），连不上 radiko 时才走这里。

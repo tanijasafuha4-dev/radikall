@@ -29,7 +29,7 @@ export function normalizeBaseUrl(raw: string): string {
 }
 
 export function customReady(endpoint: CustomEndpoint): boolean {
-  return /^https?:\/\/\S+$/i.test(normalizeBaseUrl(endpoint.baseUrl)) && endpoint.model.trim() !== "";
+  return /^(?:https?:\/\/\S+|\/\S+)$/i.test(normalizeBaseUrl(endpoint.baseUrl)) && endpoint.model.trim() !== "";
 }
 
 function customProvider(endpoint: CustomEndpoint): Provider {
@@ -53,6 +53,7 @@ export function subtitlesReady(settings: SubtitleSettings): boolean {
 /** 诊断报告里的一行：用的哪家、哪个模型（不含 key）。 */
 export function providerLabel(provider: Provider): string {
   if (!provider.custom) return `硅基流动国内站 ${provider.model}`;
+  if (provider.baseUrl === "/api/subtitles") return "云端托管";
   let host = provider.baseUrl;
   try {
     host = new URL(provider.baseUrl).host;

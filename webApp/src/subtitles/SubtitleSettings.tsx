@@ -409,6 +409,9 @@ function EndpointFields({ language, which }: { language: LanguageCode; which: "a
       </legend>
       {which === "asr" ? (
         <div className="subtitle-endpoint-actions">
+          <button type="button" className="subtitle-key-reveal" onClick={() => applyPreset("/api/subtitles", "auto")}>
+            云端托管 (口令)
+          </button>
           <button type="button" className="subtitle-key-reveal" onClick={() => applyPreset("https://my-free-ai.ccwu.cc/v1", "gemini-3.5-flash-lite")}>
             Google 代理 (my-free-ai)
           </button>
@@ -569,10 +572,12 @@ function SubtitleModels({ language }: { language: LanguageCode }) {
   const copy = subtitleCopy(language);
   const settings = useSubtitleSettings();
   const where = (endpoint: CustomEndpoint) => {
+    const cleanUrl = normalizeBaseUrl(endpoint.baseUrl);
+    if (cleanUrl === "/api/subtitles") return "云端托管";
     try {
-      return copy.modelCustom(new URL(normalizeBaseUrl(endpoint.baseUrl)).host);
+      return copy.modelCustom(new URL(cleanUrl).host);
     } catch {
-      return copy.modelCustom(normalizeBaseUrl(endpoint.baseUrl));
+      return copy.modelCustom(cleanUrl);
     }
   };
   const providers = resolveProviders(settings);

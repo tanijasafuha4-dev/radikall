@@ -38,6 +38,12 @@ export interface Env {
   RADIKALL_SESSION_SECRET: string;
   /** "1" 时是特供版站点：多一个湘南ビーチFM（见 shonan.ts、wrangler.special.jsonc）。正式站不设。 */
   SPECIAL_EDITION?: string;
+  GOOGLE_API_KEY?: string;
+  GLM_API_KEY?: string;
+  SUBTITLE_PASSCODE?: string;
+  GOOGLE_ASR_BASE_URL?: string;
+  GOOGLE_ASR_MODEL?: string;
+  GLM_ASR_MODEL?: string;
 }
 
 export interface PlaybackTokenPayload {

@@ -1,0 +1,175 @@
+import type { Env } from "./types";
+
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+const JA_ASR_PROMPT =
+  "音声の日本語をそのまま正確に書き起こしてください。発話内容のみを出力し、（音楽）や無音などのト書き・説明・翻訳は書かないでください。発話がない場合は何も出力しないでください。";
+
+let googleCooldownUntil = 0;
+
+function jsonError(status: number, message: string): Response {
+  return new Response(JSON.stringify({ error: { message } }), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function safeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const ba = enc.encode(a);
+  const bb = enc.encode(b);
+  if (ba.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
+function verifyPasscode(request: Request, env: Env): Response | null {
+  const expected = env.SUBTITLE_PASSCODE?.trim() ?? "";
+  if (expected === "") {
+    return jsonError(503, "服务端未设置 SUBTITLE_PASSCODE");
+  }
+  const auth = request.headers.get("authorization") ?? "";
+  const token = auth.replace(/^Bearer\s+/i, "").trim();
+  if (token === "" || !safeEqual(token, expected)) {
+    return jsonError(401, "口令不正确");
+  }
+  return null;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function cleanAsrText(text: string): string {
+  const cleaned = text.replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").trim();
+  return /^(?:[（(\[【](?:音楽|BGM|SE|効果音|拍手|笑い|無音|雑音|沈黙)[）)\]】]|無音|発話なし|音声なし)\.?$/i.test(cleaned)
+    ? ""
+    : cleaned;
+}
+
+async function readUpstreamError(response: Response): Promise<string> {
+  const text = await response.text().catch(() => "");
+  try {
+    const body = JSON.parse(text) as { message?: string; error?: { message?: string } };
+    return body.message ?? body.error?.message ?? text.slice(0, 200);
+  } catch {
+    return text.slice(0, 200);
+  }
+}
+
+type UpstreamAsrResult = { ok: true; text: string } | { ok: false; status: number; message: string };
+
+async function transcribeViaGoogle(bytes: Uint8Array, apiKey: string, env: Env): Promise<UpstreamAsrResult> {
+  const baseUrl = (env.GOOGLE_ASR_BASE_URL?.trim() || "https://my-free-ai.ccwu.cc/v1").replace(/\/+$/, "");
+  const model = env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const body = JSON.stringify({
+    model,
+    stream: false,
+    temperature: 0,
+    max_tokens: 512,
+    reasoning_effort: "none",
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "input_audio", input_audio: { data: bytesToBase64(bytes), format: "mp4" } },
+          { type: "text", text: JA_ASR_PROMPT },
+        ],
+      },
+    ],
+  });
+  const response = await fetch(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+    body,
+  });
+  if (!response.ok) {
+    return { ok: false, status: response.status, message: await readUpstreamError(response) };
+  }
+  const json = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+  return { ok: true, text: cleanAsrText(json.choices?.[0]?.message?.content ?? "") };
+}
+
+async function transcribeViaGlm(bytes: Uint8Array, apiKey: string, env: Env): Promise<UpstreamAsrResult> {
+  const model = env.GLM_ASR_MODEL?.trim() || "glm-asr-2512";
+  const form = new FormData();
+  form.append("file", new Blob([bytes as unknown as BlobPart], { type: "audio/mp4" }), "chunk.m4a");
+  form.append("model", model);
+  form.append("stream", "false");
+  const response = await fetch("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", {
+    method: "POST",
+    headers: { authorization: `Bearer ${apiKey}` },
+    body: form,
+  });
+  if (!response.ok) {
+    return { ok: false, status: response.status, message: await readUpstreamError(response) };
+  }
+  const json = (await response.json()) as { text?: string };
+  return { ok: true, text: (json.text ?? "").trim() };
+}
+
+export function handleSubtitleModels(request: Request, env: Env): Response {
+  const denied = verifyPasscode(request, env);
+  if (denied != null) return denied;
+  if (!(env.GOOGLE_API_KEY?.trim()) && !(env.GLM_API_KEY?.trim())) {
+    return jsonError(503, "服务端未配置 GOOGLE_API_KEY 或 GLM_API_KEY");
+  }
+  return new Response(JSON.stringify({ object: "list", data: [{ id: "auto", object: "model" }] }), {
+    status: 200,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+export async function handleSubtitleTranscriptions(request: Request, env: Env): Promise<Response> {
+  const denied = verifyPasscode(request, env);
+  if (denied != null) return denied;
+
+  const googleKey = env.GOOGLE_API_KEY?.trim() ?? "";
+  const glmKey = env.GLM_API_KEY?.trim() ?? "";
+  if (googleKey === "" && glmKey === "") {
+    return jsonError(503, "服务端未配置 GOOGLE_API_KEY 或 GLM_API_KEY");
+  }
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return jsonError(400, "请求必须是 multipart/form-data");
+  }
+  const file = form.get("file");
+  if (!(file instanceof Blob)) {
+    return jsonError(400, "缺少音频文件 file");
+  }
+  if (file.size > MAX_AUDIO_BYTES) {
+    return jsonError(413, "音频文件过大");
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+
+  if (googleKey !== "" && (glmKey === "" || Date.now() >= googleCooldownUntil)) {
+    const primary = await transcribeViaGoogle(bytes, googleKey, env);
+    if (primary.ok) {
+      return new Response(JSON.stringify({ text: primary.text, provider: "google" }), {
+        status: 200,
+        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+      });
+    }
+    googleCooldownUntil = Date.now() + (primary.status === 429 ? 60_000 : 20_000);
+    if (glmKey === "") {
+      return jsonError(primary.status || 502, primary.message);
+    }
+  }
+
+  const fallback = await transcribeViaGlm(bytes, glmKey, env);
+  if (fallback.ok) {
+    return new Response(JSON.stringify({ text: fallback.text, provider: "glm" }), {
+      status: 200,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  return jsonError(fallback.status || 502, fallback.message);
+}
