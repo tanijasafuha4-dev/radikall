@@ -16,6 +16,35 @@ function authHeaders(provider: Provider): Record<string, string> {
 
 /** 硅基流动的接口（默认组合，或者自定义里填的也是硅基流动）：可以带它专有的 enable_thinking 等参数。 */
 const siliconFlowLike = (provider: Provider) => !provider.custom || /^https:\/\/api\.siliconflow\.(cn|com)\//.test(`${provider.baseUrl}/`);
+const bigmodelLike = (provider: Provider) => /^https:\/\/open\.bigmodel\.cn\//i.test(`${provider.baseUrl}/`);
+const geminiLike = (provider: Provider) => /^https:\/\/generativelanguage\.googleapis\.com\//i.test(`${provider.baseUrl}/`);
+const chatAudioAsrLike = (provider: Provider) =>
+  !geminiLike(provider) &&
+  (/^https:\/\/my-free-ai\.ccwu\.cc\//i.test(`${provider.baseUrl}/`) || /^gemini-|^gemma-/i.test(provider.model));
+const geminiBaseUrl = (baseUrl: string) => baseUrl.replace(/\/+(openai|models(?:\/.*)?)\/*$/i, "").replace(/\/+$/, "");
+
+const JA_ASR_PROMPT =
+  "音声の日本語をそのまま正確に書き起こしてください。発話内容のみを出力し、（音楽）や無音などのト書き・説明・翻訳は書かないでください。発話がない場合は何も出力しないでください。";
+const cleanAsrText = (text: string): string => {
+  const cleaned = text.replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").trim();
+  return /^(?:[（(\[【](?:音楽|BGM|SE|効果音|拍手|笑い|無音|雑音|沈黙)[）)\]】]|無音|発話なし|音声なし)\.?$/i.test(cleaned)
+    ? ""
+    : cleaned;
+};
+
+function geminiHeaders(provider: Provider): Record<string, string> {
+  if (keyShape(provider.apiKey).nonAscii) throw new ApiError(401, "key 里混进了中文或其他字符");
+  return provider.apiKey ? { "x-goog-api-key": provider.apiKey } : {};
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -80,15 +109,80 @@ export interface AsrResult {
   ms: number;
 }
 
-export async function transcribe(provider: Provider, m4a: Uint8Array, signal?: AbortSignal): Promise<AsrResult> {
+export async function transcribe(provider: Provider, m4a: Uint8Array, signal?: AbortSignal, tries = 3): Promise<AsrResult> {
   const t0 = performance.now();
+  if (geminiLike(provider)) {
+    const body = JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inline_data: { mime_type: "audio/mp4", data: bytesToBase64(m4a) } },
+            { text: JA_ASR_PROMPT },
+          ],
+        },
+      ],
+      generationConfig: {
+        temperature: 0,
+        maxOutputTokens: 512,
+        ...(/2\.5|3/i.test(provider.model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      },
+    });
+    const url = `${geminiBaseUrl(provider.baseUrl)}/models/${encodeURIComponent(provider.model)}:generateContent`;
+    const response = await withRetry(url, () => ({
+      method: "POST",
+      headers: { ...geminiHeaders(provider), "Content-Type": "application/json" },
+      body,
+      signal,
+    }), tries);
+    if (!response.ok) {
+      throw new ApiError(response.status, `转写 HTTP ${response.status}：${await errorText(response)}`);
+    }
+    const json = (await response.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    const text = cleanAsrText((json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join(""));
+    return { text, ms: performance.now() - t0 };
+  }
+  if (chatAudioAsrLike(provider)) {
+    const body = JSON.stringify({
+      model: provider.model,
+      stream: false,
+      temperature: 0,
+      max_tokens: 512,
+      reasoning_effort: "none",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", input_audio: { data: bytesToBase64(m4a), format: "mp4" } },
+            { type: "text", text: JA_ASR_PROMPT },
+          ],
+        },
+      ],
+    });
+    const response = await withRetry(`${provider.baseUrl}/chat/completions`, () => ({
+      method: "POST",
+      headers: { ...authHeaders(provider), "Content-Type": "application/json" },
+      body,
+      signal,
+    }), tries);
+    if (!response.ok) {
+      throw new ApiError(response.status, `转写 HTTP ${response.status}：${await errorText(response)}`);
+    }
+    const json = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+    const text = cleanAsrText(json.choices?.[0]?.message?.content ?? "");
+    return { text, ms: performance.now() - t0 };
+  }
   const response = await withRetry(`${provider.baseUrl}/audio/transcriptions`, () => {
     const form = new FormData();
     form.append("file", new Blob([m4a as unknown as BlobPart], { type: "audio/mp4" }), "chunk.m4a");
     form.append("model", provider.model);
-    form.append("language", "ja");
+    if (bigmodelLike(provider)) {
+      form.append("stream", "false");
+    } else {
+      form.append("language", "ja");
+    }
     return { method: "POST", headers: authHeaders(provider), body: form, signal };
-  });
+  }, tries);
   if (!response.ok) {
     throw new ApiError(response.status, `转写 HTTP ${response.status}：${await errorText(response)}`);
   }
@@ -114,6 +208,67 @@ export async function streamChat(
   temperature = 0.3,
 ): Promise<ChatResult> {
   const t0 = performance.now();
+  if (geminiLike(provider)) {
+    const body = JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      generationConfig: {
+        temperature,
+        maxOutputTokens: maxTokens,
+        ...(/2\.5|3/i.test(provider.model) ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      },
+    });
+    const url = `${geminiBaseUrl(provider.baseUrl)}/models/${encodeURIComponent(provider.model)}:streamGenerateContent?alt=sse`;
+    const response = await withRetry(url, () => ({
+      method: "POST",
+      headers: { ...geminiHeaders(provider), "Content-Type": "application/json" },
+      body,
+      signal,
+    }), tries);
+    if (!response.ok || response.body == null) {
+      throw new ApiError(response.status, `翻译 HTTP ${response.status}：${await errorText(response)}`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let content = "";
+    let ttftMs: number | null = null;
+    let usage: ChatResult["usage"] = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, newline).trim();
+        buffer = buffer.slice(newline + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") continue;
+        let json: {
+          candidates?: { content?: { parts?: { text?: string }[] } }[];
+          usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+        };
+        try {
+          json = JSON.parse(data);
+        } catch {
+          continue;
+        }
+        const delta = (json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("");
+        if (delta) {
+          ttftMs ??= performance.now() - t0;
+          content += delta;
+          onText(content);
+        }
+        if (json.usageMetadata != null) {
+          usage = {
+            prompt_tokens: json.usageMetadata.promptTokenCount,
+            completion_tokens: json.usageMetadata.candidatesTokenCount,
+          };
+        }
+      }
+    }
+    return { content, ttftMs, totalMs: performance.now() - t0, usage };
+  }
   // 别家的接口只发 OpenAI 的标准参数：enable_thinking 是硅基流动的，有的服务见到不认识的参数会回 400。
   // 硅基流动上不带它，DeepSeek 默认先思考，首字从 0.3 s 变成 3 s（12-20 实测）。
   const body = JSON.stringify({
@@ -219,7 +374,9 @@ export async function checkEndpoint(provider: Provider): Promise<EndpointCheck> 
   const t0 = performance.now();
   let response: Response;
   try {
-    response = await request(`${provider.baseUrl}/models`, { headers: authHeaders(provider) });
+    response = geminiLike(provider)
+      ? await request(`${geminiBaseUrl(provider.baseUrl)}/models/${encodeURIComponent(provider.model)}`, { headers: geminiHeaders(provider) })
+      : await request(`${provider.baseUrl}/models`, { headers: authHeaders(provider) });
   } catch (error) {
     if (error instanceof ApiError && error.kind === "http") return { ok: false, reason: "http", status: error.status, detail: error.message };
     return { ok: false, reason: "network", detail: (error as Error).message };

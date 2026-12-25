@@ -547,7 +547,7 @@ export default function App() {
     return position ?? (replayRef.current != null ? replayPositionRef.current : null);
   }, []);
   const subtitleProviders = useMemo(() => resolveProviders(subtitleSettings), [subtitleSettings]);
-  const subtitlesReady = subtitleProviders.asr != null && subtitleProviders.mt != null;
+  const subtitlesReady = subtitleProviders.asr != null;
   // 直播字幕：在播放页上点了才开，只管这一次打开的页面（费用一直在走，不能每次听直播都自动开）。
   // 开着时播放器落后最新的分片 30 秒（liveDelay.ts），所以开、关都要重新接流；换台、重连也按它来。
   const [liveSubtitles, setLiveSubtitles] = useState(false);
@@ -572,6 +572,7 @@ export default function App() {
   const subtitleState = useSubtitleEngine({
     active: subtitleSettings.enabled && podcast == null && (playback.replay != null || liveSubtitlesOn),
     asr: subtitleProviders.asr,
+    asrFallback: subtitleProviders.asrFallback,
     mt: subtitleProviders.mt,
     program: playback.replay?.program
       ?? (liveSubtitlesOn && playback.currentStation != null ? liveProgramAt(Date.now()) ?? emptyProgram(playback.currentStation.id) : null),

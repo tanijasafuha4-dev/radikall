@@ -36,17 +36,18 @@ function customProvider(endpoint: CustomEndpoint): Provider {
   return { custom: true, baseUrl: normalizeBaseUrl(endpoint.baseUrl), apiKey: normalizeKey(endpoint.apiKey), model: endpoint.model.trim() };
 }
 
-/** 转写、翻译各自的服务；缺 key 的那一项是 null（这时不能打开字幕）。 */
-export function resolveProviders(settings: SubtitleSettings): { asr: Provider | null; mt: Provider | null } {
+/** 转写、备用转写、翻译各自的服务；缺 key 的那一项是 null（这时不能打开字幕）。 */
+export function resolveProviders(settings: SubtitleSettings): { asr: Provider | null; asrFallback: Provider | null; mt: Provider | null } {
   const sfKey = normalizeKey(settings.apiKey);
   const pick = (endpoint: CustomEndpoint, model: string): Provider | null =>
     customReady(endpoint) ? customProvider(endpoint) : sfKey !== "" ? { custom: false, baseUrl: SF_BASE, apiKey: sfKey, model } : null;
-  return { asr: pick(settings.customAsr, ASR_MODEL), mt: pick(settings.customMt, MT_MODEL) };
+  const asrFallback = customReady(settings.customAsrFallback) ? customProvider(settings.customAsrFallback) : null;
+  return { asr: pick(settings.customAsr, ASR_MODEL), asrFallback, mt: pick(settings.customMt, MT_MODEL) };
 }
 
 export function subtitlesReady(settings: SubtitleSettings): boolean {
-  const { asr, mt } = resolveProviders(settings);
-  return asr != null && mt != null;
+  const { asr } = resolveProviders(settings);
+  return asr != null;
 }
 
 /** 诊断报告里的一行：用的哪家、哪个模型（不含 key）。 */

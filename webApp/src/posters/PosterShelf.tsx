@@ -245,7 +245,10 @@ function Vertical({ text }: { text: string }) {
     <span>
       {parts.map((part, index) => (/^\d{1,2}$/u.test(part)
         ? <span key={index} className="v-num">{part}</span>
-        : /^(?:\d|[A-Za-z])/u.test(part) ? <span key={index} className="v-run">{part}</span>
+        : /^(?:\d|[A-Za-z])/u.test(part)
+          ? Array.from(part).map((char, offset) => (
+              <span key={`${index}-${offset}`} className="v-up">{char}</span>
+            ))
         : /^\s/u.test(part) ? " " : <span key={index} className="v-char">{part}</span>))}
     </span>
   );

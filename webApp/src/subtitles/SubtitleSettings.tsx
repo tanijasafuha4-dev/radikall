@@ -95,7 +95,11 @@ export function SubtitleMore({ language, yamnetCached }: { language: LanguageCod
   useEffect(() => {
     if (bodyRef.current) bodyRef.current.inert = !open;
   }, [open]);
-  const custom = [customReady(settings.customAsr) ? copy.asrGroup : "", customReady(settings.customMt) ? copy.mtGroup : ""].filter(Boolean).join(" / ");
+  const custom = [
+    customReady(settings.customAsr) ? copy.asrGroup : "",
+    customReady(settings.customAsrFallback) ? "备用转写" : "",
+    customReady(settings.customMt) ? copy.mtGroup : "",
+  ].filter(Boolean).join(" / ");
   return (
     <div className="subtitle-more">
       <button type="button" className="settings-row subtitle-more-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -257,24 +261,21 @@ function SubtitleTestField({ language }: { language: LanguageCode }) {
   const seconds = (ms: number | null | undefined) => (ms == null ? "—" : (ms / 1000).toFixed(1));
 
   async function run() {
-    const { asr, mt } = resolveProviders(settings);
-    if (asr == null || mt == null) {
+    const { asr, asrFallback, mt } = resolveProviders(settings);
+    if (asr == null) {
       setState({ kind: "done", ok: false, rows: [{ label: "", text: copy.needKey }] });
       return;
     }
     setState({ kind: "running" });
     try {
       const { runSelfTest } = await import("./engine/subtitleEngine");
-      const result = await runSelfTest(asr, mt);
+      const result = await runSelfTest(asr, mt, undefined, asrFallback);
       if (result.ok) {
-        setState({
-          kind: "done",
-          ok: true,
-          rows: [
-            { label: copy.testJa(seconds(result.asrMs)), text: result.ja },
-            { label: copy.testZh(seconds(result.ttftMs), seconds(result.totalMs)), text: result.zh },
-          ],
-        });
+        const rows = [{ label: copy.testJa(seconds(result.asrMs)), text: result.ja }];
+        if (result.zh != null) {
+          rows.push({ label: copy.testZh(seconds(result.ttftMs), seconds(result.totalMs)), text: result.zh });
+        }
+        setState({ kind: "done", ok: true, rows });
         return;
       }
       const reason = result.stage === "asr" && result.detail === ""
@@ -336,6 +337,7 @@ function SubtitleAdvanced({ language }: { language: LanguageCode }) {
       <div ref={bodyRef} className="subtitle-advanced-body" data-open={open}>
         <div className="subtitle-advanced-inner">
           <EndpointFields language={language} which="asr" />
+          <EndpointFields language={language} which="asrFallback" />
           <EndpointFields language={language} which="mt" />
           <p className="subtitle-advanced-note">{copy.advancedNote}</p>
         </div>
@@ -346,10 +348,10 @@ function SubtitleAdvanced({ language }: { language: LanguageCode }) {
 
 type EndpointCheckState = { kind: "idle" } | { kind: "checking" } | { kind: "done"; ok: boolean; text: string };
 
-function EndpointFields({ language, which }: { language: LanguageCode; which: "asr" | "mt" }) {
+function EndpointFields({ language, which }: { language: LanguageCode; which: "asr" | "asrFallback" | "mt" }) {
   const copy = subtitleCopy(language);
   const settings = useSubtitleSettings();
-  const saved = which === "asr" ? settings.customAsr : settings.customMt;
+  const saved = which === "asr" ? settings.customAsr : which === "asrFallback" ? settings.customAsrFallback : settings.customMt;
   const [draft, setDraft] = useState<CustomEndpoint>(saved);
   const [check, setCheck] = useState<EndpointCheckState>({ kind: "idle" });
   const [reveal, setReveal] = useState(false);
@@ -359,7 +361,10 @@ function EndpointFields({ language, which }: { language: LanguageCode; which: "a
   }, [saved]);
 
   const clean = (value: CustomEndpoint): CustomEndpoint => ({ baseUrl: normalizeBaseUrl(value.baseUrl), apiKey: normalizeKey(value.apiKey), model: value.model.trim() });
-  const save = (value: CustomEndpoint) => updateSubtitleSettings(which === "asr" ? { customAsr: clean(value) } : { customMt: clean(value) });
+  const save = (value: CustomEndpoint) =>
+    updateSubtitleSettings(
+      which === "asr" ? { customAsr: clean(value) } : which === "asrFallback" ? { customAsrFallback: clean(value) } : { customMt: clean(value) },
+    );
   const edit = (patch: Partial<CustomEndpoint>) => {
     setDraft((value) => ({ ...value, ...patch }));
     setCheck({ kind: "idle" });
@@ -389,12 +394,38 @@ function EndpointFields({ language, which }: { language: LanguageCode; which: "a
 
   const inUse = customReady(saved);
   const id = `subtitle-${which}`;
+  const legendTitle = which === "asr" ? copy.asrGroup : which === "asrFallback" ? "备用转写（限流/失败自动切换）" : copy.mtGroup;
+  const applyPreset = (baseUrl: string, model: string) => {
+    const next = { ...draft, baseUrl, model };
+    setDraft(next);
+    save(next);
+    setCheck({ kind: "idle" });
+  };
   return (
     <fieldset className="subtitle-endpoint">
       <legend>
-        {which === "asr" ? copy.asrGroup : copy.mtGroup}
-        <span className={`subtitle-endpoint-state ${inUse ? "on" : ""}`}>{inUse ? copy.endpointInUse : copy.endpointDefault}</span>
+        {legendTitle}
+        <span className={`subtitle-endpoint-state ${inUse ? "on" : ""}`}>{inUse ? copy.endpointInUse : which === "asrFallback" ? "未启用" : copy.endpointDefault}</span>
       </legend>
+      {which === "asr" ? (
+        <div className="subtitle-endpoint-actions">
+          <button type="button" className="subtitle-key-reveal" onClick={() => applyPreset("https://my-free-ai.ccwu.cc/v1", "gemini-3.5-flash-lite")}>
+            Google 代理 (my-free-ai)
+          </button>
+          <button type="button" className="subtitle-key-reveal" onClick={() => applyPreset("https://open.bigmodel.cn/api/paas/v4", "glm-asr-2512")}>
+            GLM (glm-asr-2512)
+          </button>
+          <button type="button" className="subtitle-key-reveal" onClick={() => applyPreset("https://generativelanguage.googleapis.com/v1beta", "gemini-3.5-flash-lite")}>
+            Google 直连
+          </button>
+        </div>
+      ) : which === "asrFallback" ? (
+        <div className="subtitle-endpoint-actions">
+          <button type="button" className="subtitle-key-reveal" onClick={() => applyPreset("https://open.bigmodel.cn/api/paas/v4", "glm-asr-2512")}>
+            GLM (glm-asr-2512)
+          </button>
+        </div>
+      ) : null}
       <label htmlFor={`${id}-url`}>{copy.baseUrl}</label>
       <input
         id={`${id}-url`}
@@ -441,7 +472,7 @@ function EndpointFields({ language, which }: { language: LanguageCode; which: "a
         onChange={(event) => edit({ model: event.target.value })}
         onBlur={() => save(draft)}
       />
-      <p className="subtitle-endpoint-hint">{which === "asr" ? copy.asrHint : copy.mtHint}</p>
+      <p className="subtitle-endpoint-hint">{which === "asr" ? copy.asrHint : which === "asrFallback" ? "主转写遇到 429 限流或报错时自动切到这里，冷却后再切回主转写。" : copy.mtHint}</p>
       <div className="subtitle-endpoint-actions">
         <button type="button" className="settings-button" disabled={check.kind === "checking"} onClick={() => void runCheck()}>
           {check.kind === "checking" ? copy.checking : copy.check}
@@ -544,9 +575,13 @@ function SubtitleModels({ language }: { language: LanguageCode }) {
       return copy.modelCustom(normalizeBaseUrl(endpoint.baseUrl));
     }
   };
+  const providers = resolveProviders(settings);
   const rows = [
     { label: copy.modelAsr, model: customReady(settings.customAsr) ? settings.customAsr.model.trim() : ASR_MODEL, by: customReady(settings.customAsr) ? where(settings.customAsr) : copy.modelSf },
-    { label: copy.modelMt, model: customReady(settings.customMt) ? settings.customMt.model.trim() : MT_MODEL, by: customReady(settings.customMt) ? where(settings.customMt) : copy.modelSf },
+    ...(customReady(settings.customAsrFallback)
+      ? [{ label: "备用转写", model: settings.customAsrFallback.model.trim(), by: where(settings.customAsrFallback) }]
+      : []),
+    { label: copy.modelMt, model: customReady(settings.customMt) ? settings.customMt.model.trim() : providers.mt != null ? MT_MODEL : "—", by: customReady(settings.customMt) ? where(settings.customMt) : providers.mt != null ? copy.modelSf : "—" },
     { label: copy.modelMusic, model: "YAMNet", by: copy.modelLocal },
   ];
   return (

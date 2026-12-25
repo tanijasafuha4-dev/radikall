@@ -150,13 +150,18 @@
 }
 
 .v-char,
-.v-num {
+.v-num,
+.v-up {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 16px;
   height: 13.5px;
   line-height: 1;
+}
+
+.v-up {
+  writing-mode: horizontal-tb;
 }
 
 .v-num {

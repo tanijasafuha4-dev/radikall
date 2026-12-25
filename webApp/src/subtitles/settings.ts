@@ -30,13 +30,15 @@ export interface SubtitleSettings {
   textSize: SubtitleTextSize;
   /** 高级：自定义转写（填了就不用硅基流动的 Qwen3-ASR）。 */
   customAsr: CustomEndpoint;
+  /** 高级：备用转写（主转写限流或报错时自动切到这里）。 */
+  customAsrFallback: CustomEndpoint;
   /** 高级：自定义翻译（填了就不用硅基流动的 DeepSeek）。 */
   customMt: CustomEndpoint;
 }
 
 const STORAGE_KEY = "radikall.subtitles.v1";
 const EMPTY_ENDPOINT: CustomEndpoint = { baseUrl: "", apiKey: "", model: "" };
-const DEFAULTS: SubtitleSettings = { enabled: false, apiKey: "", display: "both", auto: {}, textSize: "medium", customAsr: EMPTY_ENDPOINT, customMt: EMPTY_ENDPOINT };
+const DEFAULTS: SubtitleSettings = { enabled: false, apiKey: "", display: "both", auto: {}, textSize: "medium", customAsr: EMPTY_ENDPOINT, customAsrFallback: EMPTY_ENDPOINT, customMt: EMPTY_ENDPOINT };
 
 function loadEndpoint(value: unknown): CustomEndpoint {
   const v = (value ?? {}) as Partial<CustomEndpoint>;
@@ -62,6 +64,7 @@ function load(): SubtitleSettings {
       auto,
       textSize: parsed.textSize === "small" || parsed.textSize === "large" ? parsed.textSize : "medium",
       customAsr: loadEndpoint(parsed.customAsr),
+      customAsrFallback: loadEndpoint(parsed.customAsrFallback),
       customMt: loadEndpoint(parsed.customMt),
     };
   } catch {

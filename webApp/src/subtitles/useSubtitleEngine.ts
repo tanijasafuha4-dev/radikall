@@ -14,6 +14,7 @@ export interface SubtitleEngineParams {
   active: boolean;
   /** 转写、翻译各用哪家（resolveProviders 的结果）。回听可以都没有：用官方逐字稿，只显示日文；直播缺一个就不启动。 */
   asr: Provider | null;
+  asrFallback?: Provider | null;
   mt: Provider | null;
   /** 回听的那一档；直播时是现在的节目（还不知道的话，起止时间留空）。 */
   program: ProgramEntry | null;
@@ -41,11 +42,11 @@ export interface SubtitleEngineState extends SubtitleFeedState {
 }
 
 export function useSubtitleEngine(params: SubtitleEngineParams): SubtitleEngineState {
-  const { active, asr, mt, program, stationName, preferredAreaId, isPlaying } = params;
+  const { active, asr, asrFallback = null, mt, program, stationName, preferredAreaId, isPlaying } = params;
   // 服务设置按内容比较（每次渲染都是新对象）。
-  const providersKey = params.live == null || (asr != null && mt != null) ? JSON.stringify([asr, mt]) : null;
-  const providersRef = useRef({ asr, mt });
-  providersRef.current = { asr, mt };
+  const providersKey = params.live == null || asr != null ? JSON.stringify([asr, asrFallback, mt]) : null;
+  const providersRef = useRef({ asr, asrFallback, mt });
+  providersRef.current = { asr, asrFallback, mt };
   const getPositionRef = useRef(params.getPosition);
   getPositionRef.current = params.getPosition;
   const getSessionRef = useRef(params.getPlayerSession);
@@ -60,7 +61,7 @@ export function useSubtitleEngine(params: SubtitleEngineParams): SubtitleEngineS
 
   useEffect(() => {
     const currentProgram = programRef.current;
-    const { asr: asrProvider, mt: mtProvider } = providersRef.current;
+    const { asr: asrProvider, asrFallback: asrFallbackProvider, mt: mtProvider } = providersRef.current;
     if (!active || currentProgram == null || providersKey == null) {
       setState({ engine: null, loading: false, loadError: null });
       return;
@@ -73,6 +74,7 @@ export function useSubtitleEngine(params: SubtitleEngineParams): SubtitleEngineS
         if (cancelled) return;
         engine = module.createSubtitleEngine({
           asr: asrProvider,
+          asrFallback: asrFallbackProvider,
           mt: mtProvider,
           program: currentProgram,
           live: isLive

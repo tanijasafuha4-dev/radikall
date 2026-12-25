@@ -100,6 +100,7 @@ interface Scene {
 export interface EngineOptions {
   /** 转写、翻译各用哪家（默认都是硅基流动国内站；见 ../providers.ts）。没填 key 时是 null：只有官方逐字稿的日文。 */
   asr: Provider | null;
+  asrFallback?: Provider | null;
   mt: Provider | null;
   /** 回听的那一档；直播时是打开字幕那一刻的节目，换档以后按 live.getProgram。 */
   program: ProgramEntry;
@@ -251,6 +252,8 @@ export class SubtitleEngine implements SubtitleFeed {
   private errorStreak = 0;
   /** 连着被转写服务拒绝了几段。 */
   private rejected = 0;
+  /** 主转写限流或报错后的冷却截止时间（performance.now()），冷却期内直接走备用转写。 */
+  private asrCooldownUntil = 0;
   /** 翻译连着失败了几批，和下次什么时候再试（performance.now()）。 */
   private mtFailures = 0;
   private mtRetryAt = 0;
@@ -445,7 +448,7 @@ export class SubtitleEngine implements SubtitleFeed {
       // 播放器起播时直连不通会记下来（audioRoute.ts）；字幕自己拉分片时换路另有 route 事件。
       audioRoute: directRouteBlocked() ? "经 Worker（起播时直连不通）" : "直连 radiko",
       script: this.script == null ? "没有官方逐字稿" : `官方逐字稿 ${this.script.length} 小段`,
-      asr: this.options.asr == null ? "没有" : providerLabel(this.options.asr),
+      asr: this.options.asr == null ? "没有" : this.options.asrFallback != null ? `${providerLabel(this.options.asr)}（备用：${providerLabel(this.options.asrFallback)}）` : providerLabel(this.options.asr),
       mt: this.options.mt == null ? "没有（只显示日文）" : providerLabel(this.options.mt),
       program: this.scenes.map(({ program }) => `${program.stationId} ${this.live != null ? "直播 " : ""}${program.startAt}–${program.endAt}「${program.title}」`).join(" → "),
       glossary: this.glossary.entries.map((e) => `${e.ja}${e.reading ? `(${e.reading})` : ""}[${e.note}]`).join("、"),
@@ -858,14 +861,34 @@ export class SubtitleEngine implements SubtitleFeed {
         const ask = async (from: number, to: number, stop: AbortSignal): Promise<string> => {
           const m4a = muxM4a(range.config, range.frames.filter((f) => f.t >= from - 1 && f.t < to));
           const audioSec = (to - from) / 1000;
+          const fallback = this.options.asrFallback ?? null;
+          const usePrimary = fallback == null || performance.now() >= this.asrCooldownUntil;
+          const primary = usePrimary ? asr : fallback;
           try {
-            const result = await transcribe(asr, m4a, stop);
+            const result = await transcribe(primary, m4a, stop, usePrimary && fallback != null ? 1 : 3);
             this.diag.asr.push({ ms: result.ms, bytes: m4a.length, audioSec });
-            recordAsr(asr.custom, audioSec);
+            recordAsr(primary.custom, audioSec);
             return result.text;
           } catch (error) {
             // 不等了，但服务那边多半照样算钱。
-            if (stop.aborted) recordAsr(asr.custom, audioSec);
+            if (stop.aborted) {
+              recordAsr(primary.custom, audioSec);
+              throw error;
+            }
+            if (usePrimary && fallback != null) {
+              const cooldownMs = error instanceof ApiError && error.status === 429 ? 60_000 : 20_000;
+              this.asrCooldownUntil = performance.now() + cooldownMs;
+              this.diag.event("asr", `主转写失败（${(error as Error).message}），切到备用转写 ${Math.round(cooldownMs / 1000)}s`);
+              try {
+                const fbResult = await transcribe(fallback, m4a, stop);
+                this.diag.asr.push({ ms: fbResult.ms, bytes: m4a.length, audioSec });
+                recordAsr(fallback.custom, audioSec);
+                return fbResult.text;
+              } catch (fbError) {
+                if (stop.aborted) recordAsr(fallback.custom, audioSec);
+                throw fbError;
+              }
+            }
             throw error;
           }
         };

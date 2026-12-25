@@ -15,12 +15,12 @@ const TEST_AUDIO_SECONDS = 6.12;
 export type SelfTestStage = "audio" | "asr" | "mt";
 
 export type SelfTestResult =
-  | { ok: true; ja: string; asrMs: number; zh: string; ttftMs: number | null; totalMs: number }
+  | { ok: true; ja: string; asrMs: number; zh: string | null; ttftMs: number | null; totalMs: number | null }
   | { ok: false; stage: SelfTestStage; status?: number; network?: boolean; detail: string; ja?: string; asrMs?: number };
 
 const describe = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export async function runSelfTest(asr: Provider, mt: Provider, signal?: AbortSignal): Promise<SelfTestResult> {
+export async function runSelfTest(asr: Provider, mt: Provider | null, signal?: AbortSignal, asrFallback?: Provider | null): Promise<SelfTestResult> {
   let audio: Uint8Array;
   try {
     const response = await fetch(TEST_AUDIO_URL, { signal });
@@ -33,15 +33,28 @@ export async function runSelfTest(asr: Provider, mt: Provider, signal?: AbortSig
   let ja: string;
   let asrMs: number;
   try {
-    const result = await transcribe(asr, audio, signal);
+    const result = await transcribe(asr, audio, signal, asrFallback != null ? 1 : 3);
     ja = result.text;
     asrMs = result.ms;
     recordAsr(asr.custom, TEST_AUDIO_SECONDS);
   } catch (error) {
-    const api = error instanceof ApiError ? error : null;
-    return { ok: false, stage: "asr", status: api?.kind === "http" ? api.status : undefined, network: api?.kind === "network", detail: describe(error) };
+    if (asrFallback != null) {
+      try {
+        const fb = await transcribe(asrFallback, audio, signal);
+        ja = fb.text;
+        asrMs = fb.ms;
+        recordAsr(asrFallback.custom, TEST_AUDIO_SECONDS);
+      } catch (fbError) {
+        const api = fbError instanceof ApiError ? fbError : null;
+        return { ok: false, stage: "asr", status: api?.kind === "http" ? api.status : undefined, network: api?.kind === "network", detail: describe(fbError) };
+      }
+    } else {
+      const api = error instanceof ApiError ? error : null;
+      return { ok: false, stage: "asr", status: api?.kind === "http" ? api.status : undefined, network: api?.kind === "network", detail: describe(error) };
+    }
   }
   if (ja === "") return { ok: false, stage: "asr", detail: "", asrMs };
+  if (mt == null) return { ok: true, ja, asrMs, zh: null, ttftMs: null, totalMs: null };
 
   const program = { stationId: "TEST", title: "Radikall 字幕测试", description: "", performer: "", startAt: "", endAt: "", info: null, imageUrl: null, url: null } as unknown as ProgramEntry;
   const prompt = buildPrompt("Radikall", program, new Glossary(), [], [{ ja }]);
