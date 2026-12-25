@@ -4,7 +4,8 @@
  */
 import type { ProgramEntry } from "../../types";
 import type { Provider } from "../providers";
-import { ApiError, streamChat, transcribe } from "./siliconflow";
+import { decodeMono16k, encodeWav16k, toMono16k } from "./audio";
+import { ApiError, needsWavAsr, streamChat, transcribe } from "./siliconflow";
 import { Glossary, buildPrompt, parseTranslations } from "./translator";
 import { recordAsr, recordChat } from "../usage";
 
@@ -30,17 +31,29 @@ export async function runSelfTest(asr: Provider, mt: Provider | null, signal?: A
     return { ok: false, stage: "audio", detail: describe(error) };
   }
 
+  let wavCache: Uint8Array | null = null;
+  const payloadFor = async (p: Provider): Promise<{ bytes: Uint8Array; mime: "audio/mp4" | "audio/wav" }> => {
+    if (!needsWavAsr(p)) return { bytes: audio, mime: "audio/mp4" };
+    if (wavCache == null) {
+      const decoded = await decodeMono16k(audio, async (ch, rate) => toMono16k(ch, rate));
+      wavCache = encodeWav16k(decoded.pcm);
+    }
+    return { bytes: wavCache, mime: "audio/wav" };
+  };
+
   let ja: string;
   let asrMs: number;
   try {
-    const result = await transcribe(asr, audio, signal, asrFallback != null ? 1 : 3);
+    const p = await payloadFor(asr);
+    const result = await transcribe(asr, p.bytes, signal, asrFallback != null ? 1 : 3, p.mime);
     ja = result.text;
     asrMs = result.ms;
     recordAsr(asr.custom, TEST_AUDIO_SECONDS);
   } catch (error) {
     if (asrFallback != null) {
       try {
-        const fb = await transcribe(asrFallback, audio, signal);
+        const p = await payloadFor(asrFallback);
+        const fb = await transcribe(asrFallback, p.bytes, signal, 3, p.mime);
         ja = fb.text;
         asrMs = fb.ms;
         recordAsr(asrFallback.custom, TEST_AUDIO_SECONDS);

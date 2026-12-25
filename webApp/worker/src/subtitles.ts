@@ -64,53 +64,94 @@ async function readUpstreamError(response: Response): Promise<string> {
 
 type UpstreamAsrResult = { ok: true; text: string } | { ok: false; status: number; message: string };
 
-async function transcribeViaGoogle(bytes: Uint8Array, apiKey: string, env: Env): Promise<UpstreamAsrResult> {
-  const baseUrl = (env.GOOGLE_ASR_BASE_URL?.trim() || "https://my-free-ai.ccwu.cc/v1").replace(/\/+$/, "");
+const GOOGLE_TIMEOUT_MS = 8_000;
+const GLM_TIMEOUT_MS = 12_000;
+
+async function transcribeViaGoogle(bytes: Uint8Array, mimeType: "audio/mp4" | "audio/wav", apiKey: string, env: Env): Promise<UpstreamAsrResult> {
   const model = env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite";
-  const body = JSON.stringify({
-    model,
-    stream: false,
-    temperature: 0,
-    max_tokens: 512,
-    reasoning_effort: "none",
-    messages: [
-      {
-        role: "user",
-        content: [
-          { type: "input_audio", input_audio: { data: bytesToBase64(bytes), format: "mp4" } },
-          { type: "text", text: JA_ASR_PROMPT },
+  const customBase = env.GOOGLE_ASR_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
+  try {
+    if (customBase !== "") {
+      const body = JSON.stringify({
+        model,
+        stream: false,
+        temperature: 0,
+        max_tokens: 512,
+        reasoning_effort: "none",
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "input_audio", input_audio: { data: bytesToBase64(bytes), format: mimeType === "audio/wav" ? "wav" : "mp4" } },
+              { type: "text", text: JA_ASR_PROMPT },
+            ],
+          },
         ],
-      },
-    ],
-  });
-  const response = await fetch(`${baseUrl}/chat/completions`, {
-    method: "POST",
-    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-    body,
-  });
-  if (!response.ok) {
-    return { ok: false, status: response.status, message: await readUpstreamError(response) };
+      });
+      const response = await fetch(`${customBase}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+        body,
+        signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
+      });
+      if (!response.ok) {
+        return { ok: false, status: response.status, message: await readUpstreamError(response) };
+      }
+      const json = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+      return { ok: true, text: cleanAsrText(json.choices?.[0]?.message?.content ?? "") };
+    }
+
+    const thinkingConfig = /^gemini-[34]/i.test(model) ? { thinkingLevel: "minimal" } : { thinkingBudget: 0 };
+    const body = JSON.stringify({
+      contents: [
+        {
+          role: "user",
+          parts: [
+            { inline_data: { mime_type: mimeType, data: bytesToBase64(bytes) } },
+            { text: JA_ASR_PROMPT },
+          ],
+        },
+      ],
+      generationConfig: { temperature: 0, maxOutputTokens: 512, thinkingConfig },
+    });
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "x-goog-api-key": apiKey, "content-type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      return { ok: false, status: response.status, message: await readUpstreamError(response) };
+    }
+    const json = (await response.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+    return { ok: true, text: cleanAsrText((json.candidates?.[0]?.content?.parts ?? []).map((p) => p.text ?? "").join("")) };
+  } catch (error) {
+    return { ok: false, status: 504, message: error instanceof Error ? error.message : String(error) };
   }
-  const json = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-  return { ok: true, text: cleanAsrText(json.choices?.[0]?.message?.content ?? "") };
 }
 
-async function transcribeViaGlm(bytes: Uint8Array, apiKey: string, env: Env): Promise<UpstreamAsrResult> {
+async function transcribeViaGlm(bytes: Uint8Array, mimeType: "audio/mp4" | "audio/wav", apiKey: string, env: Env): Promise<UpstreamAsrResult> {
   const model = env.GLM_ASR_MODEL?.trim() || "glm-asr-2512";
   const form = new FormData();
-  form.append("file", new Blob([bytes as unknown as BlobPart], { type: "audio/mp4" }), "chunk.m4a");
+  form.append("file", new Blob([bytes as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
   form.append("model", model);
   form.append("stream", "false");
-  const response = await fetch("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", {
-    method: "POST",
-    headers: { authorization: `Bearer ${apiKey}` },
-    body: form,
-  });
-  if (!response.ok) {
-    return { ok: false, status: response.status, message: await readUpstreamError(response) };
+  try {
+    const response = await fetch("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(GLM_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      return { ok: false, status: response.status, message: await readUpstreamError(response) };
+    }
+    const json = (await response.json()) as { text?: string };
+    return { ok: true, text: (json.text ?? "").trim() };
+  } catch (error) {
+    return { ok: false, status: 504, message: error instanceof Error ? error.message : String(error) };
   }
-  const json = (await response.json()) as { text?: string };
-  return { ok: true, text: (json.text ?? "").trim() };
 }
 
 export function handleSubtitleModels(request: Request, env: Env): Response {
@@ -148,10 +189,12 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   if (file.size > MAX_AUDIO_BYTES) {
     return jsonError(413, "音频文件过大");
   }
+  const name = "name" in file && typeof file.name === "string" ? file.name : "";
+  const mimeType: "audio/mp4" | "audio/wav" = file.type.includes("wav") || name.endsWith(".wav") ? "audio/wav" : "audio/mp4";
   const bytes = new Uint8Array(await file.arrayBuffer());
 
   if (googleKey !== "" && (glmKey === "" || Date.now() >= googleCooldownUntil)) {
-    const primary = await transcribeViaGoogle(bytes, googleKey, env);
+    const primary = await transcribeViaGoogle(bytes, mimeType, googleKey, env);
     if (primary.ok) {
       return new Response(JSON.stringify({ text: primary.text, provider: "google" }), {
         status: 200,
@@ -164,7 +207,7 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
     }
   }
 
-  const fallback = await transcribeViaGlm(bytes, glmKey, env);
+  const fallback = await transcribeViaGlm(bytes, mimeType, glmKey, env);
   if (fallback.ok) {
     return new Response(JSON.stringify({ text: fallback.text, provider: "glm" }), {
       status: 200,

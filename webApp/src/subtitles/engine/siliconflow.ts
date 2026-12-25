@@ -18,6 +18,7 @@ function authHeaders(provider: Provider): Record<string, string> {
 const siliconFlowLike = (provider: Provider) => !provider.custom || /^https:\/\/api\.siliconflow\.(cn|com)\//.test(`${provider.baseUrl}/`);
 const bigmodelLike = (provider: Provider) => /^https:\/\/open\.bigmodel\.cn\//i.test(`${provider.baseUrl}/`);
 const geminiLike = (provider: Provider) => /^https:\/\/generativelanguage\.googleapis\.com\//i.test(`${provider.baseUrl}/`);
+export const needsWavAsr = (provider: Provider): boolean => bigmodelLike(provider) || provider.baseUrl === "/api/subtitles";
 const chatAudioAsrLike = (provider: Provider) =>
   !geminiLike(provider) &&
   (/^https:\/\/my-free-ai\.ccwu\.cc\//i.test(`${provider.baseUrl}/`) || /^gemini-|^gemma-/i.test(provider.model));
@@ -109,7 +110,13 @@ export interface AsrResult {
   ms: number;
 }
 
-export async function transcribe(provider: Provider, m4a: Uint8Array, signal?: AbortSignal, tries = 3): Promise<AsrResult> {
+export async function transcribe(
+  provider: Provider,
+  m4a: Uint8Array,
+  signal?: AbortSignal,
+  tries = 3,
+  mimeType: "audio/mp4" | "audio/wav" = "audio/mp4",
+): Promise<AsrResult> {
   const t0 = performance.now();
   if (geminiLike(provider)) {
     const body = JSON.stringify({
@@ -117,7 +124,7 @@ export async function transcribe(provider: Provider, m4a: Uint8Array, signal?: A
         {
           role: "user",
           parts: [
-            { inline_data: { mime_type: "audio/mp4", data: bytesToBase64(m4a) } },
+            { inline_data: { mime_type: mimeType, data: bytesToBase64(m4a) } },
             { text: JA_ASR_PROMPT },
           ],
         },
@@ -153,7 +160,7 @@ export async function transcribe(provider: Provider, m4a: Uint8Array, signal?: A
         {
           role: "user",
           content: [
-            { type: "input_audio", input_audio: { data: bytesToBase64(m4a), format: "mp4" } },
+            { type: "input_audio", input_audio: { data: bytesToBase64(m4a), format: mimeType === "audio/wav" ? "wav" : "mp4" } },
             { type: "text", text: JA_ASR_PROMPT },
           ],
         },
@@ -174,7 +181,7 @@ export async function transcribe(provider: Provider, m4a: Uint8Array, signal?: A
   }
   const response = await withRetry(`${provider.baseUrl}/audio/transcriptions`, () => {
     const form = new FormData();
-    form.append("file", new Blob([m4a as unknown as BlobPart], { type: "audio/mp4" }), "chunk.m4a");
+    form.append("file", new Blob([m4a as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
     form.append("model", provider.model);
     if (bigmodelLike(provider)) {
       form.append("stream", "false");

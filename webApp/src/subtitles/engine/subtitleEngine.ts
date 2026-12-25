@@ -18,13 +18,13 @@ import type { LiveSession, TimefreeSession } from "../../radiko/stream";
 import type { ProgramEntry } from "../../types";
 import { LIVE_DELAY_SEC } from "../liveDelay";
 import { muxAdts, muxM4a, type AacFrame } from "./aac";
-import { decodeMono16k, findPauses, planPauseChunks, type DecodeResult } from "./audio";
+import { decodeMono16k, encodeWav16k, findPauses, planPauseChunks, type DecodeResult } from "./audio";
 import { AudioWork } from "./audioWork";
 import { Diagnostics } from "./diagnostics";
 import { LiveSource } from "./live";
 import type { Onset } from "./onsets";
 import { isTransient, problemKind, type ProblemKind } from "./problem";
-import { ApiError, streamChat, transcribe } from "./siliconflow";
+import { ApiError, needsWavAsr, streamChat, transcribe } from "./siliconflow";
 import { HALLUCINATIONS, cleanFillers, cutNormalized, nonJapanese, norm, seamMatchLen, splitSentences, squashRepeats } from "./text";
 import { TimefreeSource, mapLimit, type AudioSource } from "./timefree";
 import { Glossary, MAX_NEW_TERMS, absorbGlossaryNotes, buildPrompt, parseTranslations } from "./translator";
@@ -859,14 +859,22 @@ export class SubtitleEngine implements SubtitleFeed {
         if (asr == null) return;
         view.state = "asr";
         const ask = async (from: number, to: number, stop: AbortSignal): Promise<string> => {
-          const m4a = muxM4a(range.config, range.frames.filter((f) => f.t >= from - 1 && f.t < to));
+          const payloadFor = (p: Provider): { bytes: Uint8Array; mime: "audio/mp4" | "audio/wav" } => {
+            if (needsWavAsr(p)) {
+              const s0 = Math.max(0, Math.floor(((from - origin) / 1000) * 16_000));
+              const s1 = Math.min(decoded.pcm.length, Math.ceil(((to - origin) / 1000) * 16_000));
+              return { bytes: encodeWav16k(decoded.pcm.subarray(s0, s1)), mime: "audio/wav" };
+            }
+            return { bytes: muxM4a(range.config, range.frames.filter((f) => f.t >= from - 1 && f.t < to)), mime: "audio/mp4" };
+          };
           const audioSec = (to - from) / 1000;
           const fallback = this.options.asrFallback ?? null;
           const usePrimary = fallback == null || performance.now() >= this.asrCooldownUntil;
           const primary = usePrimary ? asr : fallback;
+          const primaryPayload = payloadFor(primary);
           try {
-            const result = await transcribe(primary, m4a, stop, usePrimary && fallback != null ? 1 : 3);
-            this.diag.asr.push({ ms: result.ms, bytes: m4a.length, audioSec });
+            const result = await transcribe(primary, primaryPayload.bytes, stop, usePrimary && fallback != null ? 1 : 3, primaryPayload.mime);
+            this.diag.asr.push({ ms: result.ms, bytes: primaryPayload.bytes.length, audioSec });
             recordAsr(primary.custom, audioSec);
             return result.text;
           } catch (error) {
@@ -879,9 +887,10 @@ export class SubtitleEngine implements SubtitleFeed {
               const cooldownMs = error instanceof ApiError && error.status === 429 ? 60_000 : 20_000;
               this.asrCooldownUntil = performance.now() + cooldownMs;
               this.diag.event("asr", `主转写失败（${(error as Error).message}），切到备用转写 ${Math.round(cooldownMs / 1000)}s`);
+              const fbPayload = payloadFor(fallback);
               try {
-                const fbResult = await transcribe(fallback, m4a, stop);
-                this.diag.asr.push({ ms: fbResult.ms, bytes: m4a.length, audioSec });
+                const fbResult = await transcribe(fallback, fbPayload.bytes, stop, 3, fbPayload.mime);
+                this.diag.asr.push({ ms: fbResult.ms, bytes: fbPayload.bytes.length, audioSec });
                 recordAsr(fallback.custom, audioSec);
                 return fbResult.text;
               } catch (fbError) {

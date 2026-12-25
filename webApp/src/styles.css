@@ -919,6 +919,7 @@ a {
 .station-program-title {
   display: -webkit-box;
   margin-top: 5px;
+  max-height: 44px;
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -926,7 +927,7 @@ a {
   font-size: 15px;
   font-weight: 600;
   line-height: 22px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .station-program-meta {
@@ -4659,6 +4660,7 @@ button.week-block:hover {
 }
 
 .driving .station-program-title {
+  max-height: 52px;
   font-size: 18px;
   line-height: 26px;
 }
