@@ -573,7 +573,7 @@ export class SubtitleEngine implements SubtitleFeed {
       }
     }
     while (!this.stopped && !this.halted) {
-      if (!this.playing || document.visibilityState === "hidden") {
+      if (!this.playing) {
         this.listening.pause();
         if (this.status.phase !== "error") this.setStatus({ phase: "paused" });
         await this.idle(5_000);

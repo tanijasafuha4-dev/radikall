@@ -64,7 +64,7 @@ export class ScriptEngine implements SubtitleFeed {
 
   start(): void {
     this.releaseTurn = setSubtitleTurn((withinMs) => this.needsTurn(withinMs));
-    // 锁屏、切到后台时看不到字幕，也不翻；回来马上接着。
+    // 后台定时器可能被浏览器降频，回到前台时立即触发一次 pump()。
     document.addEventListener("visibilitychange", this.onVisibility);
     this.timer = window.setInterval(() => this.pump(), CHECK_MS);
     void this.load();
@@ -218,7 +218,7 @@ export class ScriptEngine implements SubtitleFeed {
   /** 播放位置往后还没翻的，一批一批发；眼前的急，可以多开一个请求。 */
   private pump(): void {
     if (this.stopped || this.options.mt == null || !this.wantsChinese || performance.now() < this.retryAt) return;
-    if (!this.visible || document.hidden) return;
+    if (!this.visible) return;
     while (this.inflight < 2) {
       const position = this.options.getPosition();
       const until = position + (this.playing ? LEAD_MS : PAUSED_LEAD_MS);
