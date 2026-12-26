@@ -162,88 +162,90 @@ export class Diagnostics {
     }
     if (this.live != null) lines.push(`直播：落后最新音频 ${(this.live.behindMs / 1000).toFixed(0)} s，字幕已到播放位置后 ${(this.live.aheadMs / 1000).toFixed(0)} s`);
     if (this.script.views > 0) lines.push(`官方逐字稿 ${this.script.views} 段（${Math.round(this.script.sec)} s，不花转写的钱）`);
-    lines.push(`转写 ${this.asr.length} 段，中位 ${fmtMs(median(asrMs))}；翻译 ${this.translations.length} 批，首字中位 ${fmtMs(median(ttft))}`);
+    const trPart = this.translations.length > 0 ? `；翻译 ${this.translations.length} 批，首字中位 ${fmtMs(median(ttft))}` : "";
+    lines.push(`转写 ${this.asr.length} 段，中位 ${fmtMs(median(asrMs))}${trPart}`);
     const ja = this.jumps.map((j) => j.jaMs).filter((v): v is number => v != null);
     const zh = this.jumps.map((j) => j.zhMs).filter((v): v is number => v != null);
-    if (ja.length > 0) lines.push(`换位置后首句：日文中位 ${fmtMs(median(ja))}，中文中位 ${fmtMs(median(zh))}（${this.jumps.length} 次）`);
+    if (ja.length > 0) lines.push(`换位置后首句：日文中位 ${fmtMs(median(ja))}${zh.length > 0 ? `，中文中位 ${fmtMs(median(zh))}` : ""}（${this.jumps.length} 次）`);
     lines.push(`跳过的音乐段：YAMNet ${this.music.yamnet}，非日语 ${this.music.nonJapanese}；没人说话 ${this.music.quiet}；两头剪掉 ${Math.round(this.music.trimmedSec)} s${this.music.unscreened ? `；未经音乐识别 ${this.music.unscreened}` : ""}`);
     const errors = this.asrErrors.length + this.translateErrors.length + this.decodeErrors.length;
     if (errors > 0) lines.push(`错误 ${errors} 次（详见报告）`);
     return lines;
   }
 
-  /** 完整报告（纯文本，复制给开发者）。 */
+  /** 简化版诊断报告（纯文本，复制排查用）。 */
   report(extra: Record<string, string> = {}): string {
     const out: string[] = [];
     const push = (s = "") => out.push(s);
-    push(`Radikall 字幕诊断 · 开始于 ${new Date(this.startedAt).toISOString()} · 运行 ${fmtMs(this.elapsed())}`);
-    for (const [k, v] of Object.entries({ ...this.env, ...extra })) push(`${k}: ${v}`);
-    push();
-    push("[YAMNet]");
-    if (this.yamnetInfo != null) {
-      const info = this.yamnetInfo;
-      for (const a of info.assets) {
-        // 传输的字节远小于文件本身：是浏览器的 HTTP 缓存（只向服务器确认了一下没变），不是真的下载。
-        const httpCache = a.source === "network" && a.transferBytes != null && a.transferBytes < a.bytes * 0.05;
-        const from = a.source === "cache" ? "来自 Cache Storage" : httpCache ? "来自浏览器 HTTP 缓存（没重新下载）" : "网络下载";
-        push(`  ${a.name}: ${fmtMB(a.bytes)} ${from} ${fmtMs(a.ms)}${a.transferBytes != null && !httpCache ? `（传输 ${fmtMB(a.transferBytes)}）` : ""}${a.cacheError ? ` 存缓存失败：${a.cacheError}` : ""}`);
-      }
-      push(`  初始化（createFromOptions）${fmtMs(info.createMs)}；Worker 内合计 ${fmtMs(info.totalMs)}；从开始加载算起 ${fmtMs(this.yamnetLoadMs)}`);
-      push(`  MediaPipe ${MEDIAPIPE_VERSION}，${info.variant === "simd" ? "SIMD 版" : "无 SIMD 版（浏览器不支持 WASM SIMD）"}`);
-      push(`  加载器：${info.loaderVia === "blob" ? "从 blob 地址 import 成功" : "从 blob 地址 import 失败，改用原地址"}；Cache Storage ${info.cacheAvailable ? "可用" : "不可用（要 HTTPS）"}`);
-      push(`  WASM 内存：初始化后 ${fmtMB(info.heapBytes)}，现在 ${fmtMB(this.wasmHeapBytes)}`);
-    } else {
-      push(`  ${this.yamnetError ?? "未加载"}`);
+    const oneLine = (s: string) => s.replace(/\s+/g, " ").trim().slice(0, 160);
+    const hasMt = this.translations.length > 0 || this.translateErrors.length > 0;
+
+    push(`Radikall 字幕诊断 · ${new Date(this.startedAt).toISOString()} · 运行 ${fmtMs(this.elapsed())}`);
+    if (this.env.standalone === "true") push("环境: PWA standalone");
+    for (const k of ["audioRoute", "asr", "program"]) {
+      if (extra[k]) push(`${k}: ${extra[k]}`);
     }
+    if (hasMt && extra.mt) push(`mt: ${extra.mt}`);
+    if (this.script.views > 0 && extra.script) push(`script: ${extra.script}`);
+
+    push();
+    push("[音频]");
     const yc = this.yamnetClassify;
-    if (yc.length > 0) {
-      push(`  分类 ${yc.length} 次，共 ${yc.reduce((s, c) => s + c.audioSec, 0).toFixed(0)} s 音频，耗时中位 ${fmtMs(median(yc.map((c) => c.ms)))}，p90 ${fmtMs(p90(yc.map((c) => c.ms)))}`);
-    }
-    push();
-    push("[解码 decodeAudioData]");
-    push(`  ${this.decodes.length} 次，路径 ${[...new Set(this.decodes.map((d) => d.path))].join(" / ") || "—"}，中位 ${fmtMs(median(this.decodes.map((d) => d.ms)))}（每次约 ${median(this.decodes.map((d) => d.audioSec))?.toFixed(0) ?? "—"} s 音频）`);
-    for (const e of this.decodeErrors.slice(-5)) push(`  错误：${e}`);
-    push();
-    push("[分片]");
+    const yamnetState = this.yamnetError
+      ? `失败（${oneLine(this.yamnetError)}）`
+      : this.yamnetInfo != null
+        ? `加载 ${fmtMs(this.yamnetLoadMs)}，分类 ${yc.length} 次（中位 ${fmtMs(median(yc.map((c) => c.ms)))}）`
+        : "未加载";
+    push(`  YAMNet: ${yamnetState}`);
     const segBytes = this.segmentBatches.reduce((s, b) => s + b.bytes, 0);
-    push(`  播放列表 ${this.playlists.length} 次，中位 ${fmtMs(median(this.playlists))}；分片 ${this.segmentBatches.reduce((s, b) => s + b.count, 0)} 个 ${fmtMB(segBytes)}，每批中位 ${fmtMs(median(this.segmentBatches.map((b) => b.ms)))}`);
+    const segCount = this.segmentBatches.reduce((s, b) => s + b.count, 0);
+    push(`  解码中位 ${fmtMs(median(this.decodes.map((d) => d.ms)))}，列表 ${this.playlists.length} 次（中位 ${fmtMs(median(this.playlists))}），分片 ${segCount} 个 ${fmtMB(segBytes)}`);
+    for (const e of this.decodeErrors.slice(-5)) push(`  解码错误：${oneLine(e)}`);
+
     push();
-    push("[转写 Qwen3-ASR]");
+    push("[转写]");
     const asrSec = this.asr.reduce((s, a) => s + a.audioSec, 0);
-    push(`  ${this.asr.length} 段，${asrSec.toFixed(0)} s 音频（${this.customAsr ? "自定义服务，不估算费用" : `约 ¥${(asrSec * ASR_YUAN_PER_SEC).toFixed(3)}`}），上传 ${fmtMB(this.asr.reduce((s, a) => s + a.bytes, 0))}，往返中位 ${fmtMs(median(this.asr.map((a) => a.ms)))}，p90 ${fmtMs(p90(this.asr.map((a) => a.ms)))}`);
-    push(`  官方逐字稿代替转写 ${this.script.views} 段，${this.script.sec.toFixed(0)} s`);
-    push(`  音乐段：YAMNet 跳过 ${this.music.yamnet}，没人说话跳过 ${this.music.quiet}，两头剪掉 ${this.music.trimmedSec.toFixed(0)} s，Qwen3 非日语丢弃 ${this.music.nonJapanese}，未经音乐识别就送转写 ${this.music.unscreened}；说话段 ${this.music.speech}`);
-    if (this.lead != null) push(`  提前处理：现在提前 ${(this.lead.now / 60_000).toFixed(1)} 分钟${this.lead.done ? "，已处理到节目结尾" : ""}（换位置后从 ${(this.lead.min / 60_000).toFixed(1)} 分钟起，连续听着每分钟加 1 分钟，最多 ${(this.lead.max / 60_000).toFixed(0)} 分钟）`);
-    if (this.live != null) push(`  直播：播放位置落后最新音频 ${(this.live.behindMs / 1000).toFixed(1)} s，字幕处理到播放位置后 ${(this.live.aheadMs / 1000).toFixed(1)} s`);
-    for (const e of this.asrErrors.slice(-5)) push(`  错误：${e}`);
-    push();
-    push("[翻译 DeepSeek-V4.1-Flash]");
-    const tr = this.translations;
-    const inTok = tr.reduce((s, t) => s + (t.promptTokens ?? 0), 0);
-    const outTok = tr.reduce((s, t) => s + (t.completionTokens ?? 0), 0);
-    push(`  ${tr.length} 批 ${tr.reduce((s, t) => s + t.lines, 0)} 行，首字中位 ${fmtMs(median(tr.map((t) => t.ttftMs).filter((v): v is number => v != null)))}，完成中位 ${fmtMs(median(tr.map((t) => t.totalMs)))}`);
-    push(`  tokens 输入 ${inTok}（缓存命中 ${tr.reduce((s, t) => s + (t.cacheHitTokens ?? 0), 0)}）/ 输出 ${outTok}${this.customMt ? "（自定义服务，不估算费用）" : `，约 ¥${chatYuan({ prompt_tokens: inTok, completion_tokens: outTok, prompt_cache_hit_tokens: tr.reduce((s, t) => s + (t.cacheHitTokens ?? 0), 0) }, Date.now()).toFixed(3)}`}`);
-    for (const e of this.translateErrors.slice(-5)) push(`  错误：${e}`);
-    for (const n of this.glossaryNotes.slice(-16)) push(`  术语表：${n}`);
-    push();
-    push(`[首句] 日文 ${fmtMs(this.firstJaMs)}，中文 ${fmtMs(this.firstZhMs)}（从打开字幕算起，来回拖动时不准，看下面）`);
-    if (this.jumps.length > 0) {
-      push("[每次换位置后的首句]（那个位置往后 90 s 内；「—」多半是那里在放歌）");
-      for (const j of this.jumps.slice(-12)) {
-        const clock = new Date(j.position).toLocaleTimeString("ja-JP", { timeZone: "Asia/Tokyo" });
-        push(`  ${clock}：日文 ${fmtMs(j.jaMs)}，中文 ${fmtMs(j.zhMs)}`);
-      }
+    push(`  ${this.asr.length} 段 / ${asrSec.toFixed(0)} s，上传 ${fmtMB(this.asr.reduce((s, a) => s + a.bytes, 0))}，往返中位 ${fmtMs(median(this.asr.map((a) => a.ms)))}（p90 ${fmtMs(p90(this.asr.map((a) => a.ms)))}）`);
+    if (this.live != null) push(`  直播: 落后 ${(this.live.behindMs / 1000).toFixed(1)} s，提前处理 ${(this.live.aheadMs / 1000).toFixed(1)} s`);
+    if (this.lead != null) push(`  提前处理: ${(this.lead.now / 60_000).toFixed(1)} 分钟${this.lead.done ? "（已到结尾）" : ""}`);
+    const skips = [
+      this.music.yamnet ? `YAMNet 跳过 ${this.music.yamnet}` : "",
+      this.music.quiet ? `静音 ${this.music.quiet}` : "",
+      this.music.nonJapanese ? `非日语 ${this.music.nonJapanese}` : "",
+      this.music.trimmedSec >= 1 ? `两头剪掉 ${this.music.trimmedSec.toFixed(0)} s` : "",
+      this.music.unscreened ? `未识别 ${this.music.unscreened}` : "",
+    ].filter(Boolean);
+    if (skips.length > 0) push(`  跳过: ${skips.join("，")}`);
+    for (const e of this.asrErrors.slice(-5)) push(`  错误：${oneLine(e)}`);
+
+    if (hasMt) {
+      push();
+      push("[翻译]");
+      const tr = this.translations;
+      const inTok = tr.reduce((s, t) => s + (t.promptTokens ?? 0), 0);
+      const outTok = tr.reduce((s, t) => s + (t.completionTokens ?? 0), 0);
+      push(`  ${tr.length} 批 ${tr.reduce((s, t) => s + t.lines, 0)} 行，首字中位 ${fmtMs(median(tr.map((t) => t.ttftMs).filter((v): v is number => v != null)))}，完成中位 ${fmtMs(median(tr.map((t) => t.totalMs)))}`);
+      push(`  tokens ${inTok} / ${outTok}${this.customMt ? "" : `（约 ¥${chatYuan({ prompt_tokens: inTok, completion_tokens: outTok, prompt_cache_hit_tokens: tr.reduce((s, t) => s + (t.cacheHitTokens ?? 0), 0) }, Date.now()).toFixed(3)}）`}`);
+      for (const e of this.translateErrors.slice(-5)) push(`  错误：${oneLine(e)}`);
     }
-    const mem = this.memory.filter((m) => m.jsHeap != null);
-    if (mem.length > 0) push(`[JS 内存] 最大 ${fmtMB(Math.max(...mem.map((m) => m.jsHeap ?? 0)))}（只有 Chrome 给得出）`);
-    else push("[JS 内存] 浏览器不提供（Safari）；iPhone 上要看准确内存得用 Mac 的 Safari 网页检查器 → 时间线 → 内存");
+
+    push();
+    push(`[首句] 日文 ${fmtMs(this.firstJaMs)}${this.firstZhMs != null ? `，中文 ${fmtMs(this.firstZhMs)}` : ""}`);
+    if (this.jumps.length > 0) {
+      const jumpList = this.jumps.slice(-5).map((j) => {
+        const clock = new Date(j.position).toLocaleTimeString("ja-JP", { timeZone: "Asia/Tokyo" });
+        return `${clock} ${fmtMs(j.jaMs)}`;
+      });
+      push(`  换位置: ${jumpList.join(" · ")}`);
+    }
+
     push();
     push("[事件]");
-    if (this.droppedTranslateEvents > 0) {
-      push(`  （翻译事件只留最近 ${TRANSLATE_EVENTS_KEPT} 条，更早的 ${this.droppedTranslateEvents} 条省略了）`);
-    }
-    const events = [...this.events, ...this.translateEvents].sort((a, b) => a.at - b.at);
-    for (const e of events) push(`  +${(e.at / 1000).toFixed(1)}s ${e.kind}: ${e.text}`);
+    const events = [...this.events, ...(hasMt ? this.translateEvents : [])]
+      .filter((e) => e.kind !== "screen" && (hasMt || e.kind !== "mt"))
+      .sort((a, b) => a.at - b.at)
+      .slice(-25);
+    for (const e of events) push(`  +${(e.at / 1000).toFixed(1)}s ${e.kind}: ${oneLine(e.text)}`);
     return out.join("\n");
   }
 }
