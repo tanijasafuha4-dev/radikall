@@ -18,14 +18,15 @@ function authHeaders(provider: Provider): Record<string, string> {
 const siliconFlowLike = (provider: Provider) => !provider.custom || /^https:\/\/api\.siliconflow\.(cn|com)\//.test(`${provider.baseUrl}/`);
 const bigmodelLike = (provider: Provider) => /^https:\/\/open\.bigmodel\.cn\//i.test(`${provider.baseUrl}/`);
 const geminiLike = (provider: Provider) => /^https:\/\/generativelanguage\.googleapis\.com\//i.test(`${provider.baseUrl}/`);
-export const needsWavAsr = (provider: Provider): boolean => bigmodelLike(provider) || provider.baseUrl === "/api/subtitles";
+export const needsWavAsr = (provider: Provider): boolean => bigmodelLike(provider);
+export const isHostedAsr = (provider: Provider): boolean => provider.baseUrl === "/api/subtitles";
 const chatAudioAsrLike = (provider: Provider) =>
   !geminiLike(provider) &&
   (/^https:\/\/my-free-ai\.ccwu\.cc\//i.test(`${provider.baseUrl}/`) || /^gemini-|^gemma-/i.test(provider.model));
 const geminiBaseUrl = (baseUrl: string) => baseUrl.replace(/\/+(openai|models(?:\/.*)?)\/*$/i, "").replace(/\/+$/, "");
 
 const JA_ASR_PROMPT =
-  "音声の日本語をそのまま正確に書き起こしてください。発話内容のみを出力し、（音楽）や無音などのト書き・説明・翻訳は書かないでください。発話がない場合は何も出力しないでください。";
+  "音声の日本語をそのまま正確に書き起こしてください。絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力してください。（音楽）や無音などのト書き・説明も書かず、発話がない場合は何も出力しないでください。";
 const cleanAsrText = (text: string): string => {
   const cleaned = text.replace(/<thought>[\s\S]*?<\/thought>\s*/g, "").trim();
   return /^(?:[（(\[【](?:音楽|BGM|SE|効果音|拍手|笑い|無音|雑音|沈黙)[）)\]】]|無音|発話なし|音声なし)\.?$/i.test(cleaned)
@@ -116,6 +117,7 @@ export async function transcribe(
   signal?: AbortSignal,
   tries = 3,
   mimeType: "audio/mp4" | "audio/wav" = "audio/mp4",
+  query = "",
 ): Promise<AsrResult> {
   const t0 = performance.now();
   if (geminiLike(provider)) {
@@ -179,12 +181,13 @@ export async function transcribe(
     const text = cleanAsrText(json.choices?.[0]?.message?.content ?? "");
     return { text, ms: performance.now() - t0 };
   }
-  const response = await withRetry(`${provider.baseUrl}/audio/transcriptions`, () => {
+  const response = await withRetry(`${provider.baseUrl}/audio/transcriptions${query}`, () => {
     const form = new FormData();
     form.append("file", new Blob([m4a as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
     form.append("model", provider.model);
     if (bigmodelLike(provider)) {
       form.append("stream", "false");
+      form.append("prompt", "日本語のラジオ放送の書き起こしです。翻訳せず、必ず日本語のまま出力してください。");
     } else {
       form.append("language", "ja");
     }

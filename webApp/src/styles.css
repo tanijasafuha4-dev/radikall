@@ -930,6 +930,14 @@ a {
   overflow-wrap: break-word;
 }
 
+.station-program-title.single {
+  display: block;
+  max-height: 22px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
 .station-program-meta {
   display: flex;
   align-items: center;
@@ -4663,6 +4671,10 @@ button.week-block:hover {
   max-height: 52px;
   font-size: 18px;
   line-height: 26px;
+}
+
+.driving .station-program-title.single {
+  max-height: 26px;
 }
 
 .driving .station-program-meta,

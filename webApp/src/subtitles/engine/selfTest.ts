@@ -5,7 +5,7 @@
 import type { ProgramEntry } from "../../types";
 import type { Provider } from "../providers";
 import { decodeMono16k, encodeWav16k, toMono16k } from "./audio";
-import { ApiError, needsWavAsr, streamChat, transcribe } from "./siliconflow";
+import { ApiError, isHostedAsr, needsWavAsr, streamChat, transcribe } from "./siliconflow";
 import { Glossary, buildPrompt, parseTranslations } from "./translator";
 import { recordAsr, recordChat } from "../usage";
 
@@ -50,7 +50,18 @@ export async function runSelfTest(asr: Provider, mt: Provider | null, signal?: A
     asrMs = result.ms;
     recordAsr(asr.custom, TEST_AUDIO_SECONDS);
   } catch (error) {
-    if (asrFallback != null) {
+    if (isHostedAsr(asr) && error instanceof ApiError && error.status === 422) {
+      try {
+        const decoded = await decodeMono16k(audio, async (ch, rate) => toMono16k(ch, rate));
+        const fb = await transcribe(asr, encodeWav16k(decoded.pcm), signal, 3, "audio/wav", "?provider=glm");
+        ja = fb.text;
+        asrMs = fb.ms;
+        recordAsr(asr.custom, TEST_AUDIO_SECONDS);
+      } catch (fbError) {
+        const api = fbError instanceof ApiError ? fbError : null;
+        return { ok: false, stage: "asr", status: api?.kind === "http" ? api.status : undefined, network: api?.kind === "network", detail: describe(fbError) };
+      }
+    } else if (asrFallback != null) {
       try {
         const p = await payloadFor(asrFallback);
         const fb = await transcribe(asrFallback, p.bytes, signal, 3, p.mime);

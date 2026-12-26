@@ -2,7 +2,7 @@ import type { Env } from "./types";
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const JA_ASR_PROMPT =
-  "音声の日本語をそのまま正確に書き起こしてください。発話内容のみを出力し、（音楽）や無音などのト書き・説明・翻訳は書かないでください。発話がない場合は何も出力しないでください。";
+  "音声の日本語をそのまま正確に書き起こしてください。絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力してください。（音楽）や無音などのト書き・説明も書かず、発話がない場合は何も出力しないでください。";
 
 let googleCooldownUntil = 0;
 
@@ -137,6 +137,7 @@ async function transcribeViaGlm(bytes: Uint8Array, mimeType: "audio/mp4" | "audi
   form.append("file", new Blob([bytes as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
   form.append("model", model);
   form.append("stream", "false");
+  form.append("prompt", "日本語のラジオ放送の書き起こしです。翻訳せず、必ず日本語のまま出力してください。");
   try {
     const response = await fetch("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", {
       method: "POST",
@@ -192,8 +193,9 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   const name = "name" in file && typeof file.name === "string" ? file.name : "";
   const mimeType: "audio/mp4" | "audio/wav" = file.type.includes("wav") || name.endsWith(".wav") ? "audio/wav" : "audio/mp4";
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const prefer = new URL(request.url).searchParams.get("provider");
 
-  if (googleKey !== "" && (glmKey === "" || Date.now() >= googleCooldownUntil)) {
+  if (prefer !== "glm" && googleKey !== "" && (glmKey === "" || Date.now() >= googleCooldownUntil)) {
     const primary = await transcribeViaGoogle(bytes, mimeType, googleKey, env);
     if (primary.ok) {
       return new Response(JSON.stringify({ text: primary.text, provider: "google" }), {
@@ -205,6 +207,13 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
     if (glmKey === "") {
       return jsonError(primary.status || 502, primary.message);
     }
+  }
+
+  if (mimeType !== "audio/wav") {
+    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: "Google 暂时不可用，切换 GLM 需要 WAV" } }), {
+      status: 422,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
   }
 
   const fallback = await transcribeViaGlm(bytes, mimeType, glmKey, env);

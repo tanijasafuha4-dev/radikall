@@ -115,8 +115,10 @@ export function StationCard({
             <span />
             <span />
           </span>
+        ) : unavailable ? (
+          <span className="station-program-title single">{station.name}</span>
         ) : (
-          <strong key={program?.title ?? station.id} className="station-program-title appear">
+          <strong className="station-program-title appear">
             {program?.title ?? station.name}
           </strong>
         )}

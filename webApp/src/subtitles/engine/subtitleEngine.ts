@@ -24,7 +24,7 @@ import { Diagnostics } from "./diagnostics";
 import { LiveSource } from "./live";
 import type { Onset } from "./onsets";
 import { isTransient, problemKind, type ProblemKind } from "./problem";
-import { ApiError, needsWavAsr, streamChat, transcribe } from "./siliconflow";
+import { ApiError, isHostedAsr, needsWavAsr, streamChat, transcribe } from "./siliconflow";
 import { HALLUCINATIONS, cleanFillers, cutNormalized, nonJapanese, norm, seamMatchLen, splitSentences, squashRepeats } from "./text";
 import { TimefreeSource, mapLimit, type AudioSource } from "./timefree";
 import { Glossary, MAX_NEW_TERMS, absorbGlossaryNotes, buildPrompt, parseTranslations } from "./translator";
@@ -254,6 +254,8 @@ export class SubtitleEngine implements SubtitleFeed {
   private rejected = 0;
   /** 主转写限流或报错后的冷却截止时间（performance.now()），冷却期内直接走备用转写。 */
   private asrCooldownUntil = 0;
+  /** 云端托管在 Google 冷却期内直接传 WAV 给 GLM。 */
+  private hostedGlmUntil = 0;
   /** 翻译连着失败了几批，和下次什么时候再试（performance.now()）。 */
   private mtFailures = 0;
   private mtRetryAt = 0;
@@ -859,18 +861,49 @@ export class SubtitleEngine implements SubtitleFeed {
         if (asr == null) return;
         view.state = "asr";
         const ask = async (from: number, to: number, stop: AbortSignal): Promise<string> => {
-          const payloadFor = (p: Provider): { bytes: Uint8Array; mime: "audio/mp4" | "audio/wav" } => {
-            if (needsWavAsr(p)) {
-              const s0 = Math.max(0, Math.floor(((from - origin) / 1000) * 16_000));
-              const s1 = Math.min(decoded.pcm.length, Math.ceil(((to - origin) / 1000) * 16_000));
-              return { bytes: encodeWav16k(decoded.pcm.subarray(s0, s1)), mime: "audio/wav" };
-            }
-            return { bytes: muxM4a(range.config, range.frames.filter((f) => f.t >= from - 1 && f.t < to)), mime: "audio/mp4" };
+          const wavBytes = (): Uint8Array => {
+            const s0 = Math.max(0, Math.floor(((from - origin) / 1000) * 16_000));
+            const s1 = Math.min(decoded.pcm.length, Math.ceil(((to - origin) / 1000) * 16_000));
+            return encodeWav16k(decoded.pcm.subarray(s0, s1));
           };
+          const m4aBytes = (): Uint8Array => muxM4a(range.config, range.frames.filter((f) => f.t >= from - 1 && f.t < to));
+          const payloadFor = (p: Provider): { bytes: Uint8Array; mime: "audio/mp4" | "audio/wav" } =>
+            needsWavAsr(p) ? { bytes: wavBytes(), mime: "audio/wav" } : { bytes: m4aBytes(), mime: "audio/mp4" };
           const audioSec = (to - from) / 1000;
           const fallback = this.options.asrFallback ?? null;
           const usePrimary = fallback == null || performance.now() >= this.asrCooldownUntil;
           const primary = usePrimary ? asr : fallback;
+
+          if (isHostedAsr(primary)) {
+            const useGlm = performance.now() < this.hostedGlmUntil;
+            const bytes = useGlm ? wavBytes() : m4aBytes();
+            const mime = useGlm ? "audio/wav" : "audio/mp4";
+            const query = useGlm ? "?provider=glm" : "";
+            try {
+              const result = await transcribe(primary, bytes, stop, 3, mime, query);
+              this.diag.asr.push({ ms: result.ms, bytes: bytes.length, audioSec });
+              recordAsr(primary.custom, audioSec);
+              return result.text;
+            } catch (error) {
+              if (!stop.aborted && !useGlm && error instanceof ApiError && error.status === 422) {
+                this.hostedGlmUntil = performance.now() + 60_000;
+                this.diag.event("asr", "云端主转写切 GLM 备用（WAV）");
+                const wav = wavBytes();
+                try {
+                  const fb = await transcribe(primary, wav, stop, 3, "audio/wav", "?provider=glm");
+                  this.diag.asr.push({ ms: fb.ms, bytes: wav.length, audioSec });
+                  recordAsr(primary.custom, audioSec);
+                  return fb.text;
+                } catch (fbError) {
+                  if (stop.aborted) recordAsr(primary.custom, audioSec);
+                  throw fbError;
+                }
+              }
+              if (stop.aborted) recordAsr(primary.custom, audioSec);
+              throw error;
+            }
+          }
+
           const primaryPayload = payloadFor(primary);
           try {
             const result = await transcribe(primary, primaryPayload.bytes, stop, usePrimary && fallback != null ? 1 : 3, primaryPayload.mime);
