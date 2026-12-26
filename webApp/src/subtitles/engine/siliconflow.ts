@@ -109,6 +109,8 @@ async function errorText(response: Response): Promise<string> {
 export interface AsrResult {
   text: string;
   ms: number;
+  provider?: string;
+  model?: string;
 }
 
 export async function transcribe(
@@ -187,7 +189,7 @@ export async function transcribe(
     form.append("model", provider.model);
     if (bigmodelLike(provider)) {
       form.append("stream", "false");
-      form.append("prompt", "日本語のラジオ放送の書き起こしです。翻訳せず、必ず日本語のまま出力してください。");
+      form.append("prompt", "はい、こんばんは！今日もラジオをお聴きいただきありがとうございます。最近の出来事について、ゆっくりお話ししていきますね。");
     } else {
       form.append("language", "ja");
     }
@@ -196,8 +198,8 @@ export async function transcribe(
   if (!response.ok) {
     throw new ApiError(response.status, `转写 HTTP ${response.status}：${await errorText(response)}`);
   }
-  const body = (await response.json()) as { text?: string };
-  return { text: (body.text ?? "").trim(), ms: performance.now() - t0 };
+  const body = (await response.json()) as { text?: string; provider?: string; model?: string };
+  return { text: (body.text ?? "").trim(), ms: performance.now() - t0, provider: body.provider, model: body.model };
 }
 
 export interface ChatResult {

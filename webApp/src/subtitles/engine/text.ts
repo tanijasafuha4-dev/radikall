@@ -25,13 +25,14 @@ export function levenshtein(a: string, b: string): number {
  * 要求 language=ja 却输出大段非日文 → 判为唱歌（Qwen3-ASR 在歌词上会改用中文或英文）。
  * 日语句子几乎都有假名。样张：英文歌 16/16，日语歌 1/7，0 误杀。
  */
-export function nonJapanese(text: string): { flag: boolean; kanaRatio: number | null } {
+export function nonJapanese(text: string): { flag: boolean; kanaRatio: number | null; english: boolean } {
   const s = text.replace(/[\s\p{P}\p{S}\d０-９]/gu, "");
-  if (s.length < 4) return { flag: false, kanaRatio: null };
+  if (s.length < 4) return { flag: false, kanaRatio: null, english: false };
   const kana = (s.match(/[぀-ヿ]/g) ?? []).length;
   const latin = (s.match(/[A-Za-zＡ-Ｚａ-ｚ]/g) ?? []).length;
   const kanaRatio = kana / s.length;
-  return { flag: kanaRatio < 0.1 || latin / s.length > 0.6, kanaRatio };
+  const english = latin / s.length > 0.6;
+  return { flag: kanaRatio < 0.1 || english, kanaRatio, english };
 }
 
 /**
@@ -97,13 +98,17 @@ export function splitSentences(text: string, maxLen = 42): string[] {
       out.push(piece);
       continue;
     }
-    // 长句在靠近中间的 、 处切开。
+    // 长句在靠近中间的 、 处切开；完全没有标点时（如 GLM 偶发无标点长段）按长度温和折行。
     let rest = piece;
     while (rest.length > maxLen) {
       const commas = [...rest.matchAll(/、/g)].map((m) => m.index ?? 0).filter((i) => i >= 8 && i <= rest.length - 8);
-      if (commas.length === 0) break;
-      const target = Math.min(maxLen, rest.length / 2);
-      const cut = commas.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a)) + 1;
+      let cut: number;
+      if (commas.length > 0) {
+        const target = Math.min(maxLen, rest.length / 2);
+        cut = commas.reduce((a, b) => (Math.abs(b - target) < Math.abs(a - target) ? b : a)) + 1;
+      } else {
+        cut = rest.length <= maxLen * 2 ? Math.ceil(rest.length / 2) : maxLen;
+      }
       out.push(rest.slice(0, cut));
       rest = rest.slice(cut);
     }

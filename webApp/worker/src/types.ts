@@ -43,6 +43,7 @@ export interface Env {
   SUBTITLE_PASSCODE?: string;
   GOOGLE_ASR_BASE_URL?: string;
   GOOGLE_ASR_MODEL?: string;
+  GOOGLE_ASR_FALLBACK_MODEL?: string;
   GLM_ASR_MODEL?: string;
 }
 

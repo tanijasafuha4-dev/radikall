@@ -256,6 +256,8 @@ export class SubtitleEngine implements SubtitleFeed {
   private asrCooldownUntil = 0;
   /** 云端托管在 Google 冷却期内直接传 WAV 给 GLM。 */
   private hostedGlmUntil = 0;
+  /** 云端托管最近一次使用的模型标识，用于日志记录模型切换与切回 Google。 */
+  private hostedLastModel: string | null = null;
   /** 翻译连着失败了几批，和下次什么时候再试（performance.now()）。 */
   private mtFailures = 0;
   private mtRetryAt = 0;
@@ -883,12 +885,23 @@ export class SubtitleEngine implements SubtitleFeed {
               const result = await transcribe(primary, bytes, stop, 3, mime, query);
               this.diag.asr.push({ ms: result.ms, bytes: bytes.length, audioSec });
               recordAsr(primary.custom, audioSec);
+              const tag = result.provider === "glm" ? "GLM" : (result.model ?? "Google");
+              if (this.hostedLastModel != null && this.hostedLastModel !== tag) {
+                if (this.hostedLastModel === "GLM" && tag !== "GLM") {
+                  this.diag.event("asr", `云端转写切回 Google（${tag}）`);
+                } else if (tag !== "GLM") {
+                  this.diag.event("asr", `云端转写切换模型（${this.hostedLastModel} → ${tag}）`);
+                }
+              }
+              this.hostedLastModel = tag;
               return result.text;
             } catch (error) {
               if (!stop.aborted && !useGlm && error instanceof ApiError && error.status === 422) {
-                this.hostedGlmUntil = performance.now() + 60_000;
                 const reason = error.message.replace(/^转写 HTTP 422[：:]\s*/, "").replace(/\s+/g, " ").trim().slice(0, 80);
-                this.diag.event("asr", `云端主转写切 GLM 备用（WAV${reason ? `，${reason}` : ""}）`);
+                const cooldownMs = /\b429\b|限流/.test(reason) ? 60_000 : 15_000;
+                this.hostedGlmUntil = performance.now() + cooldownMs;
+                this.hostedLastModel = "GLM";
+                this.diag.event("asr", `云端主转写切 GLM 备用 ${Math.round(cooldownMs / 1000)}s（WAV${reason ? `，${reason}` : ""}）`);
                 const wav = wavBytes();
                 try {
                   const fb = await transcribe(primary, wav, stop, 3, "audio/wav", "?provider=glm");
@@ -982,14 +995,21 @@ export class SubtitleEngine implements SubtitleFeed {
         if (cut != null) this.cutLost(view, cut);
         const lines = view.scripted && script != null ? scripted.get(view) ?? [] : null;
         let text = lines != null ? lines.map((line) => line.text).join("") : view.rawText ?? "";
-        if (nonJapanese(text).flag) {
-          view.state = "music";
-          view.reason = "non-japanese";
-          this.diag.music.nonJapanese++;
+        const nj = nonJapanese(text);
+        if (nj.flag) {
           const preview = text.replace(/\s+/g, " ").trim().slice(0, 20);
-          this.diag.event("music", `非日语跳过：${preview || "(空)"}`);
+          this.diag.music.nonJapanese++;
           run.lastText = "";
-          void this.addMusic([{ start: view.ownStart, end: view.ownEnd }], decoded.pcm, origin);
+          if (nj.english) {
+            view.state = "music";
+            view.reason = "non-japanese";
+            this.diag.event("music", `英文跳过（音乐）：${preview || "(空)"}`);
+            void this.addMusic([{ start: view.ownStart, end: view.ownEnd }], decoded.pcm, origin);
+          } else {
+            view.state = "empty";
+            view.reason = "non-japanese";
+            this.diag.event("music", `非日语静默跳过：${preview || "(空)"}`);
+          }
           continue;
         }
         if (lines != null) {

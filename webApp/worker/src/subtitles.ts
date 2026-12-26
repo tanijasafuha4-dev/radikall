@@ -4,7 +4,8 @@ const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const JA_ASR_PROMPT =
   "音声の日本語をそのまま正確に書き起こしてください。絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力してください。（音楽）や無音などのト書き・説明も書かず、発話がない場合は何も出力しないでください。";
 
-let googleCooldownUntil = 0;
+let googlePrimaryCooldownUntil = 0;
+let googleFallbackCooldownUntil = 0;
 
 function jsonError(status: number, message: string): Response {
   return new Response(JSON.stringify({ error: { message } }), {
@@ -64,11 +65,20 @@ async function readUpstreamError(response: Response): Promise<string> {
 
 type UpstreamAsrResult = { ok: true; text: string } | { ok: false; status: number; message: string };
 
-const GOOGLE_TIMEOUT_MS = 8_000;
+const GOOGLE_TIMEOUT_MS = 12_000;
+const GOOGLE_FALLBACK_TIMEOUT_MS = 10_000;
 const GLM_TIMEOUT_MS = 12_000;
+const GLM_JA_PROMPT =
+  "はい、こんばんは！今日もラジオをお聴きいただきありがとうございます。最近の出来事について、ゆっくりお話ししていきますね。";
 
-async function transcribeViaGoogle(bytes: Uint8Array, mimeType: "audio/mp4" | "audio/wav", apiKey: string, env: Env): Promise<UpstreamAsrResult> {
-  const model = env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite";
+async function transcribeViaGoogle(
+  bytes: Uint8Array,
+  mimeType: "audio/mp4" | "audio/wav",
+  apiKey: string,
+  env: Env,
+  model: string,
+  timeoutMs: number,
+): Promise<UpstreamAsrResult> {
   const customBase = env.GOOGLE_ASR_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
   try {
     if (customBase !== "") {
@@ -92,7 +102,7 @@ async function transcribeViaGoogle(bytes: Uint8Array, mimeType: "audio/mp4" | "a
         method: "POST",
         headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
         body,
-        signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!response.ok) {
         return { ok: false, status: response.status, message: await readUpstreamError(response) };
@@ -119,7 +129,7 @@ async function transcribeViaGoogle(bytes: Uint8Array, mimeType: "audio/mp4" | "a
       method: "POST",
       headers: { "x-goog-api-key": apiKey, "content-type": "application/json" },
       body,
-      signal: AbortSignal.timeout(GOOGLE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       return { ok: false, status: response.status, message: await readUpstreamError(response) };
@@ -137,7 +147,7 @@ async function transcribeViaGlm(bytes: Uint8Array, mimeType: "audio/mp4" | "audi
   form.append("file", new Blob([bytes as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
   form.append("model", model);
   form.append("stream", "false");
-  form.append("prompt", "日本語のラジオ放送の書き起こしです。翻訳せず、必ず日本語のまま出力してください。");
+  form.append("prompt", GLM_JA_PROMPT);
   try {
     const response = await fetch("https://open.bigmodel.cn/api/paas/v4/audio/transcriptions", {
       method: "POST",
@@ -195,22 +205,52 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   const bytes = new Uint8Array(await file.arrayBuffer());
   const prefer = new URL(request.url).searchParams.get("provider");
 
-  let fallbackReason = googleKey === "" ? "未配置 Google" : Date.now() < googleCooldownUntil ? "Google 冷却中" : "";
+  const primaryModel = env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite";
+  const fallbackModel = env.GOOGLE_ASR_FALLBACK_MODEL?.trim() || "gemini-3.1-flash-lite";
+  const hasGoogleFallback = fallbackModel !== "" && fallbackModel !== primaryModel;
+  let fallbackReason = googleKey === "" ? "未配置 Google" : "";
+  let lastGoogleStatus = 502;
+  let lastGoogleMessage = "Google 暂时不可用";
 
-  if (prefer !== "glm" && googleKey !== "" && (glmKey === "" || Date.now() >= googleCooldownUntil)) {
-    const primary = await transcribeViaGoogle(bytes, mimeType, googleKey, env);
-    if (primary.ok) {
-      return new Response(JSON.stringify({ text: primary.text, provider: "google" }), {
-        status: 200,
-        headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-      });
+  if (prefer !== "glm" && googleKey !== "") {
+    if (Date.now() >= googlePrimaryCooldownUntil || (glmKey === "" && !hasGoogleFallback)) {
+      const primary = await transcribeViaGoogle(bytes, mimeType, googleKey, env, primaryModel, GOOGLE_TIMEOUT_MS);
+      if (primary.ok) {
+        return new Response(JSON.stringify({ text: primary.text, provider: "google", model: primaryModel }), {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+      googlePrimaryCooldownUntil = Date.now() + (primary.status === 429 || primary.status === 503 ? 60_000 : 15_000);
+      lastGoogleStatus = primary.status;
+      lastGoogleMessage = primary.message;
+      const kind = primary.status === 429 ? `${primaryModel} 429 限流` : primary.status === 504 ? `${primaryModel} 超时` : `${primaryModel} HTTP ${primary.status}`;
+      const detail = primary.message.replace(/\s+/g, " ").trim().slice(0, 80);
+      fallbackReason = detail ? `${kind}: ${detail}` : kind;
+    } else {
+      fallbackReason = `${primaryModel} 冷却中`;
     }
-    googleCooldownUntil = Date.now() + (primary.status === 429 ? 60_000 : 20_000);
-    const kind = primary.status === 429 ? "Google 429 限流" : primary.status === 504 ? "Google 超时" : `Google HTTP ${primary.status}`;
-    const detail = primary.message.replace(/\s+/g, " ").trim().slice(0, 80);
-    fallbackReason = detail ? `${kind}: ${detail}` : kind;
+
+    if (hasGoogleFallback && (Date.now() >= googleFallbackCooldownUntil || glmKey === "")) {
+      const secondary = await transcribeViaGoogle(bytes, mimeType, googleKey, env, fallbackModel, GOOGLE_FALLBACK_TIMEOUT_MS);
+      if (secondary.ok) {
+        return new Response(JSON.stringify({ text: secondary.text, provider: "google", model: fallbackModel }), {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+      googleFallbackCooldownUntil = Date.now() + (secondary.status === 429 || secondary.status === 503 ? 60_000 : 15_000);
+      lastGoogleStatus = secondary.status;
+      lastGoogleMessage = secondary.message;
+      const kind = secondary.status === 429 ? `${fallbackModel} 429 限流` : secondary.status === 504 ? `${fallbackModel} 超时` : `${fallbackModel} HTTP ${secondary.status}`;
+      const detail = secondary.message.replace(/\s+/g, " ").trim().slice(0, 80);
+      fallbackReason = detail ? `${kind}: ${detail}` : kind;
+    } else if (hasGoogleFallback && Date.now() < googleFallbackCooldownUntil) {
+      fallbackReason = `${primaryModel}/${fallbackModel} 冷却中`;
+    }
+
     if (glmKey === "") {
-      return jsonError(primary.status || 502, primary.message);
+      return jsonError(lastGoogleStatus || 502, lastGoogleMessage);
     }
   }
 
