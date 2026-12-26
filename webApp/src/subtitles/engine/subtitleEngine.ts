@@ -887,7 +887,8 @@ export class SubtitleEngine implements SubtitleFeed {
             } catch (error) {
               if (!stop.aborted && !useGlm && error instanceof ApiError && error.status === 422) {
                 this.hostedGlmUntil = performance.now() + 60_000;
-                this.diag.event("asr", "云端主转写切 GLM 备用（WAV）");
+                const reason = error.message.replace(/^转写 HTTP 422[：:]\s*/, "").replace(/\s+/g, " ").trim().slice(0, 80);
+                this.diag.event("asr", `云端主转写切 GLM 备用（WAV${reason ? `，${reason}` : ""}）`);
                 const wav = wavBytes();
                 try {
                   const fb = await transcribe(primary, wav, stop, 3, "audio/wav", "?provider=glm");
@@ -985,6 +986,8 @@ export class SubtitleEngine implements SubtitleFeed {
           view.state = "music";
           view.reason = "non-japanese";
           this.diag.music.nonJapanese++;
+          const preview = text.replace(/\s+/g, " ").trim().slice(0, 20);
+          this.diag.event("music", `非日语跳过：${preview || "(空)"}`);
           run.lastText = "";
           void this.addMusic([{ start: view.ownStart, end: view.ownEnd }], decoded.pcm, origin);
           continue;

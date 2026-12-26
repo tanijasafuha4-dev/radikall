@@ -195,6 +195,8 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   const bytes = new Uint8Array(await file.arrayBuffer());
   const prefer = new URL(request.url).searchParams.get("provider");
 
+  let fallbackReason = googleKey === "" ? "未配置 Google" : Date.now() < googleCooldownUntil ? "Google 冷却中" : "";
+
   if (prefer !== "glm" && googleKey !== "" && (glmKey === "" || Date.now() >= googleCooldownUntil)) {
     const primary = await transcribeViaGoogle(bytes, mimeType, googleKey, env);
     if (primary.ok) {
@@ -204,13 +206,16 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
       });
     }
     googleCooldownUntil = Date.now() + (primary.status === 429 ? 60_000 : 20_000);
+    const kind = primary.status === 429 ? "Google 429 限流" : primary.status === 504 ? "Google 超时" : `Google HTTP ${primary.status}`;
+    const detail = primary.message.replace(/\s+/g, " ").trim().slice(0, 80);
+    fallbackReason = detail ? `${kind}: ${detail}` : kind;
     if (glmKey === "") {
       return jsonError(primary.status || 502, primary.message);
     }
   }
 
   if (mimeType !== "audio/wav") {
-    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: "Google 暂时不可用，切换 GLM 需要 WAV" } }), {
+    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: fallbackReason || "Google 暂时不可用" } }), {
       status: 422,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
     });
