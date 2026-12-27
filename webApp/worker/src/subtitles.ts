@@ -4,8 +4,7 @@ const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const JA_ASR_PROMPT =
   "音声の日本語をそのまま正確に書き起こしてください。絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力してください。（音楽）や無音などのト書き・説明も書かず、発話がない場合は何も出力しないでください。";
 
-let googlePrimaryCooldownUntil = 0;
-let googleFallbackCooldownUntil = 0;
+const googleModelCooldowns = new Map<string, number>();
 
 function jsonError(status: number, message: string): Response {
   return new Response(JSON.stringify({ error: { message } }), {
@@ -205,48 +204,42 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   const bytes = new Uint8Array(await file.arrayBuffer());
   const prefer = new URL(request.url).searchParams.get("provider");
 
-  const primaryModel = env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite";
-  const fallbackModel = env.GOOGLE_ASR_FALLBACK_MODEL?.trim() || "gemini-3.1-flash-lite";
-  const hasGoogleFallback = fallbackModel !== "" && fallbackModel !== primaryModel;
+  const googleTiers = [
+    { model: env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite", timeoutMs: GOOGLE_TIMEOUT_MS },
+    { model: env.GOOGLE_ASR_FALLBACK_MODEL?.trim() || "gemini-3.1-flash-lite", timeoutMs: GOOGLE_FALLBACK_TIMEOUT_MS },
+    { model: env.GOOGLE_ASR_FALLBACK_MODEL_2?.trim() || "gemini-2.5-flash-lite", timeoutMs: GOOGLE_FALLBACK_TIMEOUT_MS },
+  ].filter((item, idx, arr) => item.model !== "" && arr.findIndex((x) => x.model === item.model) === idx);
+
   let fallbackReason = googleKey === "" ? "未配置 Google" : "";
   let lastGoogleStatus = 502;
   let lastGoogleMessage = "Google 暂时不可用";
+  const cooledModels: string[] = [];
 
   if (prefer !== "glm" && googleKey !== "") {
-    if (Date.now() >= googlePrimaryCooldownUntil || (glmKey === "" && !hasGoogleFallback)) {
-      const primary = await transcribeViaGoogle(bytes, mimeType, googleKey, env, primaryModel, GOOGLE_TIMEOUT_MS);
-      if (primary.ok) {
-        return new Response(JSON.stringify({ text: primary.text, provider: "google", model: primaryModel }), {
+    for (let i = 0; i < googleTiers.length; i++) {
+      const { model, timeoutMs } = googleTiers[i];
+      const isLastFallback = i === googleTiers.length - 1 && glmKey === "";
+      if (!isLastFallback && Date.now() < (googleModelCooldowns.get(model) ?? 0)) {
+        cooledModels.push(model);
+        continue;
+      }
+      const res = await transcribeViaGoogle(bytes, mimeType, googleKey, env, model, timeoutMs);
+      if (res.ok) {
+        return new Response(JSON.stringify({ text: res.text, provider: "google", model }), {
           status: 200,
           headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
         });
       }
-      googlePrimaryCooldownUntil = Date.now() + (primary.status === 429 || primary.status === 503 ? 60_000 : 15_000);
-      lastGoogleStatus = primary.status;
-      lastGoogleMessage = primary.message;
-      const kind = primary.status === 429 ? `${primaryModel} 429 限流` : primary.status === 504 ? `${primaryModel} 超时` : `${primaryModel} HTTP ${primary.status}`;
-      const detail = primary.message.replace(/\s+/g, " ").trim().slice(0, 80);
+      googleModelCooldowns.set(model, Date.now() + (res.status === 429 || res.status === 503 ? 60_000 : 15_000));
+      lastGoogleStatus = res.status;
+      lastGoogleMessage = res.message;
+      const kind = res.status === 429 ? `${model} 429 限流` : res.status === 504 ? `${model} 超时` : `${model} HTTP ${res.status}`;
+      const detail = res.message.replace(/\s+/g, " ").trim().slice(0, 80);
       fallbackReason = detail ? `${kind}: ${detail}` : kind;
-    } else {
-      fallbackReason = `${primaryModel} 冷却中`;
     }
 
-    if (hasGoogleFallback && (Date.now() >= googleFallbackCooldownUntil || glmKey === "")) {
-      const secondary = await transcribeViaGoogle(bytes, mimeType, googleKey, env, fallbackModel, GOOGLE_FALLBACK_TIMEOUT_MS);
-      if (secondary.ok) {
-        return new Response(JSON.stringify({ text: secondary.text, provider: "google", model: fallbackModel }), {
-          status: 200,
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-        });
-      }
-      googleFallbackCooldownUntil = Date.now() + (secondary.status === 429 || secondary.status === 503 ? 60_000 : 15_000);
-      lastGoogleStatus = secondary.status;
-      lastGoogleMessage = secondary.message;
-      const kind = secondary.status === 429 ? `${fallbackModel} 429 限流` : secondary.status === 504 ? `${fallbackModel} 超时` : `${fallbackModel} HTTP ${secondary.status}`;
-      const detail = secondary.message.replace(/\s+/g, " ").trim().slice(0, 80);
-      fallbackReason = detail ? `${kind}: ${detail}` : kind;
-    } else if (hasGoogleFallback && Date.now() < googleFallbackCooldownUntil) {
-      fallbackReason = `${primaryModel}/${fallbackModel} 冷却中`;
+    if (fallbackReason === "" && cooledModels.length > 0) {
+      fallbackReason = `${cooledModels.join("/")} 冷却中`;
     }
 
     if (glmKey === "") {

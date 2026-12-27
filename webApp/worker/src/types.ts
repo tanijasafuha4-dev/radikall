@@ -44,6 +44,7 @@ export interface Env {
   GOOGLE_ASR_BASE_URL?: string;
   GOOGLE_ASR_MODEL?: string;
   GOOGLE_ASR_FALLBACK_MODEL?: string;
+  GOOGLE_ASR_FALLBACK_MODEL_2?: string;
   GLM_ASR_MODEL?: string;
 }
 
