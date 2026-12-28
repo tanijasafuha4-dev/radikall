@@ -45,6 +45,8 @@ export interface Env {
   GOOGLE_ASR_MODEL?: string;
   GOOGLE_ASR_FALLBACK_MODEL?: string;
   GOOGLE_ASR_FALLBACK_MODEL_2?: string;
+  /** 可选逗号分隔的 Google 模型轮询列表，设置后覆盖上述单个环境变量。 */
+  GOOGLE_ASR_MODELS?: string;
   GLM_ASR_MODEL?: string;
 }
 

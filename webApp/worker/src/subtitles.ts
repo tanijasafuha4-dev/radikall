@@ -204,11 +204,21 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   const bytes = new Uint8Array(await file.arrayBuffer());
   const prefer = new URL(request.url).searchParams.get("provider");
 
-  const googleTiers = [
-    { model: env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite", timeoutMs: GOOGLE_TIMEOUT_MS },
-    { model: env.GOOGLE_ASR_FALLBACK_MODEL?.trim() || "gemini-3.1-flash-lite", timeoutMs: GOOGLE_FALLBACK_TIMEOUT_MS },
-    { model: env.GOOGLE_ASR_FALLBACK_MODEL_2?.trim() || "gemini-2.5-flash-lite", timeoutMs: GOOGLE_FALLBACK_TIMEOUT_MS },
-  ].filter((item, idx, arr) => item.model !== "" && arr.findIndex((x) => x.model === item.model) === idx);
+  const customModels = (env.GOOGLE_ASR_MODELS ?? "")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean);
+  const rawModels = customModels.length > 0
+    ? customModels
+    : [
+        env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite",
+        env.GOOGLE_ASR_FALLBACK_MODEL?.trim() || "gemini-3.1-flash-lite",
+        env.GOOGLE_ASR_FALLBACK_MODEL_2?.trim() || "gemini-3.6-flash",
+        "gemini-3.5-flash",
+      ];
+  const googleTiers = rawModels
+    .filter((model, idx, arr) => model !== "" && arr.indexOf(model) === idx)
+    .map((model, idx) => ({ model, timeoutMs: idx === 0 ? GOOGLE_TIMEOUT_MS : GOOGLE_FALLBACK_TIMEOUT_MS }));
 
   let fallbackReason = googleKey === "" ? "未配置 Google" : "";
   let lastGoogleStatus = 502;
@@ -230,7 +240,8 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
           headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
         });
       }
-      googleModelCooldowns.set(model, Date.now() + (res.status === 429 || res.status === 503 ? 60_000 : 15_000));
+      const cooldownMs = res.status === 404 ? 600_000 : res.status === 429 || res.status === 503 ? 60_000 : 15_000;
+      googleModelCooldowns.set(model, Date.now() + cooldownMs);
       lastGoogleStatus = res.status;
       lastGoogleMessage = res.message;
       const kind = res.status === 429 ? `${model} 429 限流` : res.status === 504 ? `${model} 超时` : `${model} HTTP ${res.status}`;
