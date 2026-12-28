@@ -39,7 +39,7 @@ export function SubtitleMore({ language, yamnetCached }: { language: LanguageCod
             <SubtitleModels language={language} />
           </SettingsRow>
           <SettingsRow title={copy.advancedTitle} subtitle={custom !== "" ? copy.advancedInUse(custom) : copy.advancedSubtitle} stack>
-            <SubtitleAdvanced language={language} />
+            <AsrEndpointFields language={language} />
           </SettingsRow>
           <SettingsRow title={copy.modelTitle} subtitle={copy.modelSubtitle(Math.round(YAMNET_DOWNLOAD_BYTES / 1e6))}>
             <span className="subtitle-model-state">{yamnetCached ? copy.modelCached : copy.modelNotCached}</span>
@@ -133,28 +133,6 @@ function SubtitleTestField({ language }: { language: LanguageCode }) {
 }
 
 const EMPTY_ENDPOINT: CustomEndpoint = { baseUrl: "", apiKey: "", model: "" };
-
-/** 转写服务配置（默认云端托管 + 口令）。 */
-function SubtitleAdvanced({ language }: { language: LanguageCode }) {
-  const copy = subtitleCopy(language);
-  const [open, setOpen] = useState(false);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (bodyRef.current) bodyRef.current.inert = !open;
-  }, [open]);
-  return (
-    <div className="subtitle-advanced">
-      <button type="button" className="subtitle-advanced-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        {open ? copy.advancedHide : copy.advancedShow}
-      </button>
-      <div ref={bodyRef} className="subtitle-advanced-body" data-open={open}>
-        <div className="subtitle-advanced-inner">
-          <AsrEndpointFields language={language} />
-        </div>
-      </div>
-    </div>
-  );
-}
 
 type EndpointCheckState = { kind: "idle" } | { kind: "checking" } | { kind: "done"; ok: boolean; text: string };
 
