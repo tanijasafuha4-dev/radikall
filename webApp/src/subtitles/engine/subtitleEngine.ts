@@ -885,9 +885,9 @@ export class SubtitleEngine implements SubtitleFeed {
               const result = await transcribe(primary, bytes, stop, 3, mime, query);
               this.diag.asr.push({ ms: result.ms, bytes: bytes.length, audioSec });
               recordAsr(primary.custom, audioSec);
-              const tag = result.provider === "glm" ? "GLM" : (result.model ?? "Google");
+              const tag = result.provider === "glm" ? "GLM" : result.provider === "groq" ? `Groq(${result.model ?? "whisper"})` : (result.model ?? "Google");
               if (this.hostedLastModel != null && this.hostedLastModel !== tag) {
-                if (this.hostedLastModel === "GLM" && tag !== "GLM") {
+                if ((this.hostedLastModel === "GLM" || this.hostedLastModel.startsWith("Groq(")) && result.provider === "google") {
                   this.diag.event("asr", `云端转写切回 Google（${tag}）`);
                 } else if (tag !== "GLM") {
                   this.diag.event("asr", `云端转写切换模型（${this.hostedLastModel} → ${tag}）`);

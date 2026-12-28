@@ -39,6 +39,7 @@ export interface Env {
   /** "1" 时是特供版站点：多一个湘南ビーチFM（见 shonan.ts、wrangler.special.jsonc）。正式站不设。 */
   SPECIAL_EDITION?: string;
   GOOGLE_API_KEY?: string;
+  GROQ_API_KEY?: string;
   GLM_API_KEY?: string;
   SUBTITLE_PASSCODE?: string;
   GOOGLE_ASR_BASE_URL?: string;
@@ -47,6 +48,7 @@ export interface Env {
   GOOGLE_ASR_FALLBACK_MODEL_2?: string;
   /** 可选逗号分隔的 Google 模型轮询列表，设置后覆盖上述单个环境变量。 */
   GOOGLE_ASR_MODELS?: string;
+  GROQ_ASR_MODEL?: string;
   GLM_ASR_MODEL?: string;
 }
 

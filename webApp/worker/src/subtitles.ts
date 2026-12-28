@@ -5,6 +5,7 @@ const JA_ASR_PROMPT =
   "音声の日本語をそのまま正確に書き起こしてください。絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力してください。（音楽）や無音などのト書き・説明も書かず、発話がない場合は何も出力しないでください。";
 
 const googleModelCooldowns = new Map<string, number>();
+let groqCooldownUntil = 0;
 
 function jsonError(status: number, message: string): Response {
   return new Response(JSON.stringify({ error: { message } }), {
@@ -66,6 +67,7 @@ type UpstreamAsrResult = { ok: true; text: string } | { ok: false; status: numbe
 
 const GOOGLE_TIMEOUT_MS = 12_000;
 const GOOGLE_FALLBACK_TIMEOUT_MS = 10_000;
+const GROQ_TIMEOUT_MS = 10_000;
 const GLM_TIMEOUT_MS = 12_000;
 const GLM_JA_PROMPT =
   "はい、こんばんは！今日もラジオをお聴きいただきありがとうございます。最近の出来事について、ゆっくりお話ししていきますね。";
@@ -164,11 +166,36 @@ async function transcribeViaGlm(bytes: Uint8Array, mimeType: "audio/mp4" | "audi
   }
 }
 
+async function transcribeViaGroq(bytes: Uint8Array, mimeType: "audio/mp4" | "audio/wav", apiKey: string, env: Env): Promise<UpstreamAsrResult> {
+  const model = env.GROQ_ASR_MODEL?.trim() || "whisper-large-v3-turbo";
+  const form = new FormData();
+  form.append("file", new Blob([bytes as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
+  form.append("model", model);
+  form.append("language", "ja");
+  form.append("temperature", "0");
+  form.append("response_format", "json");
+  try {
+    const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
+      method: "POST",
+      headers: { authorization: `Bearer ${apiKey}` },
+      body: form,
+      signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      return { ok: false, status: response.status, message: await readUpstreamError(response) };
+    }
+    const json = (await response.json()) as { text?: string };
+    return { ok: true, text: cleanAsrText(json.text ?? "") };
+  } catch (error) {
+    return { ok: false, status: 504, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 export function handleSubtitleModels(request: Request, env: Env): Response {
   const denied = verifyPasscode(request, env);
   if (denied != null) return denied;
-  if (!(env.GOOGLE_API_KEY?.trim()) && !(env.GLM_API_KEY?.trim())) {
-    return jsonError(503, "服务端未配置 GOOGLE_API_KEY 或 GLM_API_KEY");
+  if (!(env.GOOGLE_API_KEY?.trim()) && !(env.GROQ_API_KEY?.trim()) && !(env.GLM_API_KEY?.trim())) {
+    return jsonError(503, "服务端未配置 GOOGLE_API_KEY、GROQ_API_KEY 或 GLM_API_KEY");
   }
   return new Response(JSON.stringify({ object: "list", data: [{ id: "auto", object: "model" }] }), {
     status: 200,
@@ -181,9 +208,10 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   if (denied != null) return denied;
 
   const googleKey = env.GOOGLE_API_KEY?.trim() ?? "";
+  const groqKey = env.GROQ_API_KEY?.trim() ?? "";
   const glmKey = env.GLM_API_KEY?.trim() ?? "";
-  if (googleKey === "" && glmKey === "") {
-    return jsonError(503, "服务端未配置 GOOGLE_API_KEY 或 GLM_API_KEY");
+  if (googleKey === "" && groqKey === "" && glmKey === "") {
+    return jsonError(503, "服务端未配置 GOOGLE_API_KEY、GROQ_API_KEY 或 GLM_API_KEY");
   }
 
   let form: FormData;
@@ -221,45 +249,69 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
     .map((model, idx) => ({ model, timeoutMs: idx === 0 ? GOOGLE_TIMEOUT_MS : GOOGLE_FALLBACK_TIMEOUT_MS }));
 
   let fallbackReason = googleKey === "" ? "未配置 Google" : "";
-  let lastGoogleStatus = 502;
-  let lastGoogleMessage = "Google 暂时不可用";
+  let lastStatus = 502;
+  let lastMessage = "转写服务暂时不可用";
   const cooledModels: string[] = [];
 
-  if (prefer !== "glm" && googleKey !== "") {
-    for (let i = 0; i < googleTiers.length; i++) {
-      const { model, timeoutMs } = googleTiers[i];
-      const isLastFallback = i === googleTiers.length - 1 && glmKey === "";
-      if (!isLastFallback && Date.now() < (googleModelCooldowns.get(model) ?? 0)) {
-        cooledModels.push(model);
-        continue;
+  if (prefer !== "glm") {
+    if (googleKey !== "") {
+      for (let i = 0; i < googleTiers.length; i++) {
+        const { model, timeoutMs } = googleTiers[i];
+        const isLastFallback = i === googleTiers.length - 1 && groqKey === "" && glmKey === "";
+        if (!isLastFallback && Date.now() < (googleModelCooldowns.get(model) ?? 0)) {
+          cooledModels.push(model);
+          continue;
+        }
+        const res = await transcribeViaGoogle(bytes, mimeType, googleKey, env, model, timeoutMs);
+        if (res.ok) {
+          return new Response(JSON.stringify({ text: res.text, provider: "google", model }), {
+            status: 200,
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+          });
+        }
+        const cooldownMs = res.status === 404 ? 600_000 : res.status === 429 || res.status === 503 ? 60_000 : 15_000;
+        googleModelCooldowns.set(model, Date.now() + cooldownMs);
+        lastStatus = res.status;
+        lastMessage = res.message;
+        const kind = res.status === 429 ? `${model} 429 限流` : res.status === 504 ? `${model} 超时` : `${model} HTTP ${res.status}`;
+        const detail = res.message.replace(/\s+/g, " ").trim().slice(0, 80);
+        fallbackReason = detail ? `${kind}: ${detail}` : kind;
       }
-      const res = await transcribeViaGoogle(bytes, mimeType, googleKey, env, model, timeoutMs);
-      if (res.ok) {
-        return new Response(JSON.stringify({ text: res.text, provider: "google", model }), {
-          status: 200,
-          headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
-        });
+
+      if (fallbackReason === "" && cooledModels.length > 0) {
+        fallbackReason = `${cooledModels.join("/")} 冷却中`;
       }
-      const cooldownMs = res.status === 404 ? 600_000 : res.status === 429 || res.status === 503 ? 60_000 : 15_000;
-      googleModelCooldowns.set(model, Date.now() + cooldownMs);
-      lastGoogleStatus = res.status;
-      lastGoogleMessage = res.message;
-      const kind = res.status === 429 ? `${model} 429 限流` : res.status === 504 ? `${model} 超时` : `${model} HTTP ${res.status}`;
-      const detail = res.message.replace(/\s+/g, " ").trim().slice(0, 80);
-      fallbackReason = detail ? `${kind}: ${detail}` : kind;
     }
 
-    if (fallbackReason === "" && cooledModels.length > 0) {
-      fallbackReason = `${cooledModels.join("/")} 冷却中`;
+    if (groqKey !== "") {
+      const groqModel = env.GROQ_ASR_MODEL?.trim() || "whisper-large-v3-turbo";
+      if (Date.now() >= groqCooldownUntil || glmKey === "") {
+        const groq = await transcribeViaGroq(bytes, mimeType, groqKey, env);
+        if (groq.ok) {
+          return new Response(JSON.stringify({ text: groq.text, provider: "groq", model: groqModel }), {
+            status: 200,
+            headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+          });
+        }
+        const cooldownMs = groq.status === 404 ? 600_000 : groq.status === 429 || groq.status === 503 ? 60_000 : 15_000;
+        groqCooldownUntil = Date.now() + cooldownMs;
+        lastStatus = groq.status;
+        lastMessage = groq.message;
+        const kind = groq.status === 429 ? `Groq 429 限流` : groq.status === 504 ? `Groq 超时` : `Groq HTTP ${groq.status}`;
+        const detail = groq.message.replace(/\s+/g, " ").trim().slice(0, 80);
+        fallbackReason = detail ? `${kind}: ${detail}` : kind;
+      } else if (fallbackReason === "") {
+        fallbackReason = "Groq 冷却中";
+      }
     }
 
     if (glmKey === "") {
-      return jsonError(lastGoogleStatus || 502, lastGoogleMessage);
+      return jsonError(lastStatus || 502, lastMessage);
     }
   }
 
   if (mimeType !== "audio/wav") {
-    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: fallbackReason || "Google 暂时不可用" } }), {
+    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: fallbackReason || "免费转写暂时不可用" } }), {
       status: 422,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
     });
