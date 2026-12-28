@@ -69,6 +69,8 @@ const GOOGLE_TIMEOUT_MS = 12_000;
 const GOOGLE_FALLBACK_TIMEOUT_MS = 10_000;
 const GROQ_TIMEOUT_MS = 10_000;
 const GLM_TIMEOUT_MS = 12_000;
+/** 单次请求内 Google 串行降级的总耗时预算，避免多档连续超时把直播提前量打穿。 */
+const GOOGLE_BUDGET_MS = 16_000;
 const GLM_JA_PROMPT =
   "はい、こんばんは！今日もラジオをお聴きいただきありがとうございます。最近の出来事について、ゆっくりお話ししていきますね。";
 
@@ -166,7 +168,13 @@ async function transcribeViaGlm(bytes: Uint8Array, mimeType: "audio/mp4" | "audi
   }
 }
 
-async function transcribeViaGroq(bytes: Uint8Array, mimeType: "audio/mp4" | "audio/wav", apiKey: string, env: Env): Promise<UpstreamAsrResult> {
+async function transcribeViaGroq(
+  bytes: Uint8Array,
+  mimeType: "audio/mp4" | "audio/wav",
+  apiKey: string,
+  env: Env,
+  timeoutMs = GROQ_TIMEOUT_MS,
+): Promise<UpstreamAsrResult> {
   const model = env.GROQ_ASR_MODEL?.trim() || "whisper-large-v3-turbo";
   const form = new FormData();
   form.append("file", new Blob([bytes as unknown as BlobPart], { type: mimeType }), mimeType === "audio/wav" ? "chunk.wav" : "chunk.m4a");
@@ -177,9 +185,12 @@ async function transcribeViaGroq(bytes: Uint8Array, mimeType: "audio/mp4" | "aud
   try {
     const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST",
-      headers: { authorization: `Bearer ${apiKey}` },
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+        "user-agent": "Mozilla/5.0 (compatible; Radikall/1.0)",
+      },
       body: form,
-      signal: AbortSignal.timeout(GROQ_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
       return { ok: false, status: response.status, message: await readUpstreamError(response) };
@@ -190,6 +201,9 @@ async function transcribeViaGroq(bytes: Uint8Array, mimeType: "audio/mp4" | "aud
     return { ok: false, status: 504, message: error instanceof Error ? error.message : String(error) };
   }
 }
+
+const shortModel = (model: string): string =>
+  model.replace(/^gemini-/, "").replace(/-flash-lite$/, "-lite").replace(/-flash$/, "");
 
 export function handleSubtitleModels(request: Request, env: Env): Response {
   const denied = verifyPasscode(request, env);
@@ -248,21 +262,30 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
     .filter((model, idx, arr) => model !== "" && arr.indexOf(model) === idx)
     .map((model, idx) => ({ model, timeoutMs: idx === 0 ? GOOGLE_TIMEOUT_MS : GOOGLE_FALLBACK_TIMEOUT_MS }));
 
-  let fallbackReason = googleKey === "" ? "未配置 Google" : "";
+  const startedAt = Date.now();
+  const colo = (request as Request & { cf?: { colo?: string } }).cf?.colo ?? "";
+  const chain: string[] = [];
   let lastStatus = 502;
   let lastMessage = "转写服务暂时不可用";
-  const cooledModels: string[] = [];
 
   if (prefer !== "glm") {
     if (googleKey !== "") {
+      let triedGoogle = 0;
       for (let i = 0; i < googleTiers.length; i++) {
         const { model, timeoutMs } = googleTiers[i];
         const isLastFallback = i === googleTiers.length - 1 && groqKey === "" && glmKey === "";
         if (!isLastFallback && Date.now() < (googleModelCooldowns.get(model) ?? 0)) {
-          cooledModels.push(model);
+          chain.push(`${shortModel(model)}:cool`);
           continue;
         }
-        const res = await transcribeViaGoogle(bytes, mimeType, googleKey, env, model, timeoutMs);
+        const elapsed = Date.now() - startedAt;
+        if (triedGoogle > 0 && elapsed >= GOOGLE_BUDGET_MS) {
+          chain.push("budget");
+          break;
+        }
+        triedGoogle++;
+        const budgetLeft = triedGoogle === 1 ? timeoutMs : Math.min(timeoutMs, Math.max(4_000, GOOGLE_BUDGET_MS - elapsed));
+        const res = await transcribeViaGoogle(bytes, mimeType, googleKey, env, model, budgetLeft);
         if (res.ok) {
           return new Response(JSON.stringify({ text: res.text, provider: "google", model }), {
             status: 200,
@@ -273,20 +296,15 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
         googleModelCooldowns.set(model, Date.now() + cooldownMs);
         lastStatus = res.status;
         lastMessage = res.message;
-        const kind = res.status === 429 ? `${model} 429 限流` : res.status === 504 ? `${model} 超时` : `${model} HTTP ${res.status}`;
-        const detail = res.message.replace(/\s+/g, " ").trim().slice(0, 80);
-        fallbackReason = detail ? `${kind}: ${detail}` : kind;
-      }
-
-      if (fallbackReason === "" && cooledModels.length > 0) {
-        fallbackReason = `${cooledModels.join("/")} 冷却中`;
+        chain.push(`${shortModel(model)}:${res.status}`);
       }
     }
 
     if (groqKey !== "") {
       const groqModel = env.GROQ_ASR_MODEL?.trim() || "whisper-large-v3-turbo";
       if (Date.now() >= groqCooldownUntil || glmKey === "") {
-        const groq = await transcribeViaGroq(bytes, mimeType, groqKey, env);
+        const groqTimeout = Math.min(GROQ_TIMEOUT_MS, Math.max(4_000, 20_000 - (Date.now() - startedAt)));
+        const groq = await transcribeViaGroq(bytes, mimeType, groqKey, env, groqTimeout);
         if (groq.ok) {
           return new Response(JSON.stringify({ text: groq.text, provider: "groq", model: groqModel }), {
             status: 200,
@@ -297,21 +315,21 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
         groqCooldownUntil = Date.now() + cooldownMs;
         lastStatus = groq.status;
         lastMessage = groq.message;
-        const kind = groq.status === 429 ? `Groq 429 限流` : groq.status === 504 ? `Groq 超时` : `Groq HTTP ${groq.status}`;
-        const detail = groq.message.replace(/\s+/g, " ").trim().slice(0, 80);
-        fallbackReason = detail ? `${kind}: ${detail}` : kind;
-      } else if (fallbackReason === "") {
-        fallbackReason = "Groq 冷却中";
+        const snippet = groq.message.replace(/\s+/g, " ").trim().slice(0, 32);
+        chain.push(`Groq:${groq.status}${colo ? `@${colo}` : ""}${snippet && snippet !== "Forbidden" ? `(${snippet})` : ""}`);
+      } else {
+        chain.push("Groq:cool");
       }
     }
 
     if (glmKey === "") {
-      return jsonError(lastStatus || 502, lastMessage);
+      return jsonError(lastStatus || 502, chain.length > 0 ? `${chain.join(" → ")} | ${lastMessage}` : lastMessage);
     }
   }
 
   if (mimeType !== "audio/wav") {
-    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: fallbackReason || "免费转写暂时不可用" } }), {
+    const summary = chain.length > 0 ? chain.join(" → ") : "免费转写暂时不可用";
+    return new Response(JSON.stringify({ error: { code: "need_wav_fallback", message: summary } }), {
       status: 422,
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
     });

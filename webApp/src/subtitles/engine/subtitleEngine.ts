@@ -897,7 +897,7 @@ export class SubtitleEngine implements SubtitleFeed {
               return result.text;
             } catch (error) {
               if (!stop.aborted && !useGlm && error instanceof ApiError && error.status === 422) {
-                const reason = error.message.replace(/^转写 HTTP 422[：:]\s*/, "").replace(/\s+/g, " ").trim().slice(0, 80);
+                const reason = error.message.replace(/^转写 HTTP 422[：:]\s*/, "").replace(/\s+/g, " ").trim().slice(0, 140);
                 const cooldownMs = /\b429\b|限流/.test(reason) ? 60_000 : 15_000;
                 this.hostedGlmUntil = performance.now() + cooldownMs;
                 this.hostedLastModel = "GLM";
