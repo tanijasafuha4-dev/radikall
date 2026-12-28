@@ -254,9 +254,7 @@ export class SubtitleEngine implements SubtitleFeed {
   private rejected = 0;
   /** 主转写限流或报错后的冷却截止时间（performance.now()），冷却期内直接走备用转写。 */
   private asrCooldownUntil = 0;
-  /** 云端托管在 Google 冷却期内直接传 WAV 给 GLM。 */
-  private hostedGlmUntil = 0;
-  /** 云端托管最近一次使用的模型标识，用于日志记录模型切换与切回 Google。 */
+  /** 云端托管最近一次使用的模型标识，用于日志记录模型切换与切回免费 Google。 */
   private hostedLastModel: string | null = null;
   /** 翻译连着失败了几批，和下次什么时候再试（performance.now()）。 */
   private mtFailures = 0;
@@ -877,42 +875,22 @@ export class SubtitleEngine implements SubtitleFeed {
           const primary = usePrimary ? asr : fallback;
 
           if (isHostedAsr(primary)) {
-            const useGlm = performance.now() < this.hostedGlmUntil;
-            const bytes = useGlm ? wavBytes() : m4aBytes();
-            const mime = useGlm ? "audio/wav" : "audio/mp4";
-            const query = useGlm ? "?provider=glm" : "";
+            const bytes = m4aBytes();
             try {
-              const result = await transcribe(primary, bytes, stop, 3, mime, query);
+              const result = await transcribe(primary, bytes, stop, 3, "audio/mp4");
               this.diag.asr.push({ ms: result.ms, bytes: bytes.length, audioSec });
               recordAsr(primary.custom, audioSec);
-              const tag = result.provider === "glm" ? "GLM" : result.provider === "groq" ? `Groq(${result.model ?? "whisper"})` : (result.model ?? "Google");
+              const tag = result.provider === "google-paid" ? `付费(${result.model ?? "Google"})` : (result.model ?? "Google");
               if (this.hostedLastModel != null && this.hostedLastModel !== tag) {
-                if ((this.hostedLastModel === "GLM" || this.hostedLastModel.startsWith("Groq(")) && result.provider === "google") {
-                  this.diag.event("asr", `云端转写切回 Google（${tag}）`);
-                } else if (tag !== "GLM") {
+                if (this.hostedLastModel.startsWith("付费(") && result.provider === "google") {
+                  this.diag.event("asr", `云端转写切回免费 Google（${tag}）`);
+                } else {
                   this.diag.event("asr", `云端转写切换模型（${this.hostedLastModel} → ${tag}）`);
                 }
               }
               this.hostedLastModel = tag;
               return result.text;
             } catch (error) {
-              if (!stop.aborted && !useGlm && error instanceof ApiError && error.status === 422) {
-                const reason = error.message.replace(/^转写 HTTP 422[：:]\s*/, "").replace(/\s+/g, " ").trim().slice(0, 140);
-                const cooldownMs = /\b429\b|限流/.test(reason) ? 60_000 : 15_000;
-                this.hostedGlmUntil = performance.now() + cooldownMs;
-                this.hostedLastModel = "GLM";
-                this.diag.event("asr", `云端主转写切 GLM 备用 ${Math.round(cooldownMs / 1000)}s（WAV${reason ? `，${reason}` : ""}）`);
-                const wav = wavBytes();
-                try {
-                  const fb = await transcribe(primary, wav, stop, 3, "audio/wav", "?provider=glm");
-                  this.diag.asr.push({ ms: fb.ms, bytes: wav.length, audioSec });
-                  recordAsr(primary.custom, audioSec);
-                  return fb.text;
-                } catch (fbError) {
-                  if (stop.aborted) recordAsr(primary.custom, audioSec);
-                  throw fbError;
-                }
-              }
               if (stop.aborted) recordAsr(primary.custom, audioSec);
               throw error;
             }

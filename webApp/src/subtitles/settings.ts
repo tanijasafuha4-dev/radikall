@@ -38,7 +38,7 @@ export interface SubtitleSettings {
 
 const STORAGE_KEY = "radikall.subtitles.v1";
 const EMPTY_ENDPOINT: CustomEndpoint = { baseUrl: "", apiKey: "", model: "" };
-const DEFAULTS: SubtitleSettings = { enabled: false, apiKey: "", display: "both", auto: {}, textSize: "medium", customAsr: EMPTY_ENDPOINT, customAsrFallback: EMPTY_ENDPOINT, customMt: EMPTY_ENDPOINT };
+const DEFAULTS: SubtitleSettings = { enabled: true, apiKey: "", display: "both", auto: {}, textSize: "medium", customAsr: EMPTY_ENDPOINT, customAsrFallback: EMPTY_ENDPOINT, customMt: EMPTY_ENDPOINT };
 
 function loadEndpoint(value: unknown): CustomEndpoint {
   const v = (value ?? {}) as Partial<CustomEndpoint>;

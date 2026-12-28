@@ -107,7 +107,7 @@ import { updateSubtitleSettings, useSubtitleSettings } from "./subtitles/setting
 import { LIVE_DELAY_SEC, liveDelayParams } from "./subtitles/liveDelay";
 import { DISPLAYS, LiveSubtitlePrompt } from "./subtitles/SubtitlePanel";
 import { resolveProviders } from "./subtitles/providers";
-import { AutoTranslateRow, SubtitleKeyRow, SubtitleMore, useYamnetCached } from "./subtitles/SubtitleSettings";
+import { SubtitleMore, useYamnetCached } from "./subtitles/SubtitleSettings";
 import { useSubtitleEngine } from "./subtitles/useSubtitleEngine";
 import { translateCopy } from "./translate/copy";
 import { Reader } from "./translate/Reader";
@@ -550,7 +550,7 @@ export default function App() {
   const subtitlesReady = subtitleProviders.asr != null;
   // 直播字幕：在播放页上点了才开，只管这一次打开的页面（费用一直在走，不能每次听直播都自动开）。
   // 开着时播放器落后最新的分片 30 秒（liveDelay.ts），所以开、关都要重新接流；换台、重连也按它来。
-  const [liveSubtitles, setLiveSubtitles] = useState(false);
+  const [liveSubtitles, setLiveSubtitles] = useState(true);
   const liveSubtitlesAllowed = subtitleSettings.enabled && subtitlesReady && playback.replay == null && !playback.currentStation?.liveOnly;
   const liveSubtitlesOn = liveSubtitles && liveSubtitlesAllowed;
   const liveSubtitlesRef = useRef(false);
@@ -3439,8 +3439,6 @@ export default function App() {
                       }))}
                     />
                   </SettingsRow>
-                  <AutoTranslateRow language={language} />
-                  <SubtitleKeyRow language={language} />
                   <SubtitleMore language={language} yamnetCached={yamnetCached} />
                 </SettingsSectionCard>
 
