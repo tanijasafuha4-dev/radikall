@@ -39,7 +39,6 @@ export function MusicScore({
     const canvas = canvasRef.current;
     const context = canvas?.getContext("2d");
     if (canvas == null || context == null) return;
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     let width = 0;
     let height = 0;
     let layout: ScoreLayout | null = null;
@@ -109,30 +108,9 @@ export function MusicScore({
       frame = window.requestAnimationFrame(step);
     };
 
-    /** 不动的版本：每段音乐只画一帧，画在它开头几秒后，方块正好铺开。 */
-    let still = 0;
-    const drawStill = () => {
-      const position = getPosition();
-      const span = position == null ? null : engine.musicAt(position, 2_000);
-      if (span != null) paint(Math.min(span.end, span.start + 5_000), Infinity, 1);
-    };
-    const begin = () => {
-      window.cancelAnimationFrame(frame);
-      window.clearInterval(still);
-      previous = 0;
-      if (reduced.matches) {
-        drawStill();
-        still = window.setInterval(drawStill, 1_000);
-      } else {
-        frame = window.requestAnimationFrame(step);
-      }
-    };
-    begin();
-    reduced.addEventListener?.("change", begin);
+    frame = window.requestAnimationFrame(step);
     return () => {
       window.cancelAnimationFrame(frame);
-      window.clearInterval(still);
-      reduced.removeEventListener?.("change", begin);
       observer?.disconnect();
     };
   }, [engine, getPosition, mode, rows]);
