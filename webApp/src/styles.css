@@ -9389,8 +9389,7 @@ button.lyric-line[data-current]:hover :is(.lyric-ja, .lyric-main) {
 
 @media (prefers-reduced-motion: reduce) {
   .subtitle-layer,
-  .subtitle-menu-list,
-  .logo-loader i::after {
+  .subtitle-menu-list {
     animation: none;
   }
 

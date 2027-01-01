@@ -56,3 +56,33 @@ export function pickYamnetVariant(): YamnetVariant {
     return "nosimd";
   }
 }
+
+let preloadPromise: Promise<boolean> | null = null;
+
+/** 后台静默把 YAMNet 模型和 WASM 预下载到 Cache Storage；已缓存时零网络请求。 */
+export function preloadYamnetCache(): Promise<boolean> {
+  if (preloadPromise != null) return preloadPromise;
+  preloadPromise = (async () => {
+    if (typeof caches === "undefined") return false;
+    try {
+      const cache = await caches.open(YAMNET_CACHE);
+      for (const name of await caches.keys()) {
+        if (name.startsWith(YAMNET_CACHE_PREFIX) && name !== YAMNET_CACHE) await caches.delete(name);
+      }
+      const build = YAMNET_BUILDS[pickYamnetVariant()];
+      const assets = [build.loader, build.wasm, YAMNET_MODEL];
+      for (const asset of assets) {
+        if ((await cache.match(asset.url)) != null) continue;
+        const response = await fetch(asset.url);
+        if (!response.ok) return false;
+        await cache.put(asset.url, response);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      preloadPromise = null;
+    }
+  })();
+  return preloadPromise;
+}

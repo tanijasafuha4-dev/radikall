@@ -108,6 +108,7 @@ import { LIVE_DELAY_SEC, liveDelayParams } from "./subtitles/liveDelay";
 import { DISPLAYS, LiveSubtitlePrompt } from "./subtitles/SubtitlePanel";
 import { resolveProviders } from "./subtitles/providers";
 import { SubtitleMore, useYamnetCached } from "./subtitles/SubtitleSettings";
+import { preloadYamnetCache } from "./subtitles/yamnetAssets";
 import { useSubtitleEngine } from "./subtitles/useSubtitleEngine";
 import { translateCopy } from "./translate/copy";
 import { Reader } from "./translate/Reader";
@@ -595,6 +596,13 @@ export default function App() {
     getPlayerSession: () => replaySessionRef.current,
   });
   const yamnetCached = useYamnetCached(overlay === "settings");
+  useEffect(() => {
+    if (!subtitleSettings.enabled) return;
+    const timer = window.setTimeout(() => {
+      void preloadYamnetCache();
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [subtitleSettings.enabled]);
   /** 手机上把字幕放大成一整页。 */
   const [subtitlePage, setSubtitlePage] = useState(false);
   const subtitlePageOpen = subtitlePage && overlay === "now-playing" && subtitleSettings.enabled && (podcast != null || playback.replay != null || liveSubtitlesOn);

@@ -303,8 +303,7 @@ export class SubtitleEngine implements SubtitleFeed {
     document.addEventListener("visibilitychange", this.onVisibility);
     this.memoryTimer = window.setInterval(() => this.diag.sampleMemory(), 10_000);
     this.diag.event("start", `${this.options.program.stationId} ${this.live != null ? "直播 " : ""}${this.options.program.startAt}「${this.options.program.title}」`);
-    // 直播要等新的流出声再下载模型（见 loop）：第一次有 4 MB，网慢时会和播放器抢，声音就断得更久。
-    if (this.live == null) this.loadModel();
+    this.loadModel();
     this.scriptLoading = this.loadScript();
     void this.seedGlossaryWithSongs(this.scenes[0]);
     void this.loop();
