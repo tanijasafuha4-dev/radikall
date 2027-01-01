@@ -1,8 +1,20 @@
 import type { Env } from "./types";
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
-const JA_ASR_PROMPT =
-  "音声の日本語をそのまま正確に書き起こしてください。絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力してください。（音楽）や無音などのト書き・説明も書かず、発話がない場合は何も出力しないでください。";
+const JA_ASR_PROMPT = [
+  "音声の日本語をそのまま正確に書き起こしてください。",
+  "ルール：",
+  "1. 絶対に中国語など他言語に翻訳せず、聞こえた日本語のみを出力する。",
+  "2. 自然で標準的な現代日本語の漢字・送り仮名を用い、同音異義語や当て字の誤変換（例：「著しい」を「一じるしい」と書くなど）を避け、文脈に合う正しい表記にする。",
+  "3. 句読点（、。）を適切に補う。",
+  "4. （音楽）や無音などのト書き・説明・タグは書かず、発話がない場合は何も出力しない。",
+].join("\n");
+
+function buildAsrPrompt(context: string): string {
+  return context === ""
+    ? JA_ASR_PROMPT
+    : `${JA_ASR_PROMPT}\n\n参考情報（出力には含めないこと。固有名詞の表記や文脈判断のみに使用）：\n${context}`;
+}
 
 const modelCooldowns = new Map<string, number>();
 
@@ -80,6 +92,7 @@ async function transcribeViaGoogle(
   env: Env,
   model: string,
   timeoutMs: number,
+  prompt: string,
 ): Promise<UpstreamAsrResult> {
   const customBase = env.GOOGLE_ASR_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
   try {
@@ -95,7 +108,7 @@ async function transcribeViaGoogle(
             role: "user",
             content: [
               { type: "input_audio", input_audio: { data: bytesToBase64(bytes), format: mimeType === "audio/wav" ? "wav" : "mp4" } },
-              { type: "text", text: JA_ASR_PROMPT },
+              { type: "text", text: prompt },
             ],
           },
         ],
@@ -125,7 +138,7 @@ async function transcribeViaGoogle(
           role: "user",
           parts: [
             { inline_data: { mime_type: mimeType, data: bytesToBase64(bytes) } },
-            { text: JA_ASR_PROMPT },
+            { text: prompt },
           ],
         },
       ],
@@ -198,6 +211,8 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
   const name = "name" in file && typeof file.name === "string" ? file.name : "";
   const mimeType: "audio/mp4" | "audio/wav" = file.type.includes("wav") || name.endsWith(".wav") ? "audio/wav" : "audio/mp4";
   const bytes = new Uint8Array(await file.arrayBuffer());
+  const rawContext = form.get("prompt");
+  const prompt = buildAsrPrompt(typeof rawContext === "string" ? rawContext.trim().slice(0, 500) : "");
 
   const freeModels = parseModelList(env.GOOGLE_ASR_MODELS, [
     env.GOOGLE_ASR_MODEL?.trim() || "gemini-3.5-flash-lite",
@@ -231,7 +246,7 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
       triedFree++;
       const baseTimeout = i === 0 ? GOOGLE_TIMEOUT_MS : GOOGLE_FALLBACK_TIMEOUT_MS;
       const budgetLeft = triedFree === 1 ? baseTimeout : Math.min(baseTimeout, Math.max(4_000, FREE_BUDGET_MS - elapsed));
-      const res = await transcribeViaGoogle(bytes, mimeType, freeKey, env, model, budgetLeft);
+      const res = await transcribeViaGoogle(bytes, mimeType, freeKey, env, model, budgetLeft, prompt);
       if (res.ok) {
         return new Response(JSON.stringify({ text: res.text, provider: "google", model }), {
           status: 200,
@@ -256,7 +271,7 @@ export async function handleSubtitleTranscriptions(request: Request, env: Env): 
         chain.push(`paid/${shortModel(model)}:cool`);
         continue;
       }
-      const res = await transcribeViaGoogle(bytes, mimeType, paidKey, env, model, PAID_TIMEOUT_MS);
+      const res = await transcribeViaGoogle(bytes, mimeType, paidKey, env, model, PAID_TIMEOUT_MS, prompt);
       if (res.ok) {
         return new Response(JSON.stringify({ text: res.text, provider: "google-paid", model, fallbackChain: chain.join(" → ") }), {
           status: 200,

@@ -120,6 +120,7 @@ export async function transcribe(
   tries = 3,
   mimeType: "audio/mp4" | "audio/wav" = "audio/mp4",
   query = "",
+  context = "",
 ): Promise<AsrResult> {
   const t0 = performance.now();
   if (geminiLike(provider)) {
@@ -192,6 +193,7 @@ export async function transcribe(
       form.append("prompt", "はい、こんばんは！今日もラジオをお聴きいただきありがとうございます。最近の出来事について、ゆっくりお話ししていきますね。");
     } else {
       form.append("language", "ja");
+      if (context !== "") form.append("prompt", context);
     }
     return { method: "POST", headers: authHeaders(provider), body: form, signal };
   }, tries);

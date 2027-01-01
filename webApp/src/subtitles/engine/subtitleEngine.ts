@@ -876,8 +876,17 @@ export class SubtitleEngine implements SubtitleFeed {
 
           if (isHostedAsr(primary)) {
             const bytes = m4aBytes();
+            const scene = this.sceneAt(from);
+            const names = [...new Set(scene.glossary.entries.map((e) => e.ja.trim()).filter(Boolean))].slice(0, 15);
+            const prev = run.lastText.slice(-80).trim();
+            const contextParts = [
+              scene.program.title ? `番組: ${scene.program.title}` : "",
+              names.length > 0 ? `固有名詞: ${names.join("、")}` : "",
+              prev !== "" ? `直前の発話: ${prev}` : "",
+            ].filter(Boolean);
+            const context = contextParts.join("\n").slice(0, 480);
             try {
-              const result = await transcribe(primary, bytes, stop, 3, "audio/mp4");
+              const result = await transcribe(primary, bytes, stop, 3, "audio/mp4", "", context);
               this.diag.asr.push({ ms: result.ms, bytes: bytes.length, audioSec });
               recordAsr(primary.custom, audioSec);
               const tag = result.provider === "google-paid" ? `付费(${result.model ?? "Google"})` : (result.model ?? "Google");
